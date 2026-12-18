@@ -10,6 +10,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -208,6 +209,12 @@ public class WebDavClient {
     /** 发送一次 HTTP/1.1 请求并读取状态行与响应头；响应体留在 Resp.in（chunked 已自动解码） */
     private Resp sendRaw(String urlStr, String method, byte[] body, String depth, String destination,
                          String contentType, String overwrite, File uploadFile, ZipUtil.Progress prog) throws IOException {
+        return sendRaw(urlStr, method, body, depth, destination, contentType, overwrite, uploadFile, prog, null);
+    }
+
+    private Resp sendRaw(String urlStr, String method, byte[] body, String depth, String destination,
+                         String contentType, String overwrite, File uploadFile, ZipUtil.Progress prog,
+                         String rangeHeader) throws IOException {
         URL u = new URL(urlStr);
         boolean tls = "https".equalsIgnoreCase(u.getProtocol());
         String host = u.getHost();
@@ -247,6 +254,7 @@ public class WebDavClient {
             if (destination != null) h.append("Destination: ").append(destination).append("\r\n");
             if (overwrite != null) h.append("Overwrite: ").append(overwrite).append("\r\n");
             if (contentType != null) h.append("Content-Type: ").append(contentType).append("\r\n");
+            if (rangeHeader != null && !rangeHeader.isEmpty()) h.append("Range: ").append(rangeHeader).append("\r\n");
             long len = -1;
             if (body != null) len = body.length;
             else if (uploadFile != null) len = uploadFile.length();
@@ -326,10 +334,10 @@ public class WebDavClient {
         }
     }
 
-    private Resp request(String method, String url, byte[] body, String depth, String destination, String contentType, String overwrite) throws IOException {
+    private Resp request(String method, String url, byte[] body, String depth, String destination, String contentType, String overwrite, String rangeHeader) throws IOException {
         String cur = url;
         for (int i = 0; i < 4; i++) {
-            Resp r = sendRaw(cur, method, body, depth, destination, contentType, overwrite, null, null);
+            Resp r = sendRaw(cur, method, body, depth, destination, contentType, overwrite, null, null, rangeHeader);
             int code = r.code;
             if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                 String loc = r.location;
@@ -348,7 +356,58 @@ public class WebDavClient {
     }
 
     private Resp request(String method, String url, byte[] body, String depth, String destination, String contentType) throws IOException {
-        return request(method, url, body, depth, destination, contentType, null);
+        return request(method, url, body, depth, destination, contentType, null, null);
+    }
+
+    private Resp request(String method, String url, byte[] body, String depth, String destination, String contentType, String overwrite) throws IOException {
+        return request(method, url, body, depth, destination, contentType, overwrite, null);
+    }
+
+    /** 在线播放/预览用：从 offset 开始打开远程文件流（带 Range，服务器不支持 Range 时本地跳过） */
+    public InputStream openStream(String relFile, long offset) throws IOException {
+        return openStream(relFile, offset, -1);
+    }
+
+    /** 从 offset 到 endInclusive（含）打开远程文件流；endInclusive < offset 表示只指定起点、读到文件末尾 */
+    public InputStream openStream(String relFile, long offset, long endInclusive) throws IOException {
+        String url = urlFor(relFile, false);
+        final Resp r;
+        String rangeHeader = null;
+        if (endInclusive >= offset) {
+            rangeHeader = "bytes=" + offset + "-" + endInclusive;
+        } else if (offset > 0) {
+            rangeHeader = "bytes=" + offset + "-";
+        }
+        try {
+            r = request("GET", url, null, null, null, null, null, rangeHeader);
+        } catch (IOException e) {
+            throw new IOException("无法连接 WebDAV 服务器：" + e.getMessage());
+        }
+        if (r.code != 200 && r.code != 206) {
+            String err = errorFrom(r, r.code);
+            r.close();
+            throw new IOException(err);
+        }
+        long skip = (offset > 0 && r.code == 200) ? offset : 0;
+        while (skip > 0) {
+            InputStream in = r.in;
+            long n = in.skip(skip);
+            if (n <= 0) {
+                if (in.read() < 0) break;
+                n = 1;
+            }
+            skip -= n;
+        }
+        return new FilterInputStream(r.in) {
+            @Override
+            public void close() throws IOException {
+                try {
+                    super.close();
+                } finally {
+                    r.close();
+                }
+            }
+        };
     }
 
     private String readText(Resp r, int max) {

@@ -7,6 +7,7 @@ import java.io.Closeable;
 import java.io.EOFException;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -505,6 +506,68 @@ public class FtpClient implements Closeable {
                 }
             }
         });
+    }
+
+    /** 在线播放/预览用：从 offset 开始打开远程数据流；关闭流时自动关闭 FTP 控制连接 */
+    public InputStream openStream(String relFile, long offset) throws IOException {
+        try {
+            send("TYPE I");
+            readResp();
+        } catch (Throwable ignored) {
+        }
+        Socket raw = openDataRaw();
+        boolean restOk = false;
+        try {
+            if (offset > 0) {
+                send("REST " + offset);
+                Response rr = readResp();
+                restOk = (rr.code / 100 == 3);
+            }
+            send("RETR " + clean(relFile));
+            Response r = readResp();
+            if (r.code != 125 && r.code != 150) {
+                try { raw.close(); } catch (Throwable ignored) {}
+                throw new ReplyException(r.code, r.msg);
+            }
+        } catch (IOException e) {
+            try { raw.close(); } catch (Throwable ignored) {}
+            throw e;
+        }
+        Socket data = raw;
+        try {
+            if (tls) {
+                SSLSocket ssl = (SSLSocket) sslFactory.createSocket(raw, s.host, s.port > 0 ? s.port : NetManager.defaultPort(s.proto), true);
+                ssl.setUseClientMode(true);
+                ssl.startHandshake();
+                data = ssl;
+            }
+            InputStream in = data.getInputStream();
+            long skip = restOk ? 0 : offset;
+            while (skip > 0) {
+                long n = in.skip(skip);
+                if (n <= 0) {
+                    if (in.read() < 0) break;
+                    n = 1;
+                }
+                skip -= n;
+            }
+            final Socket finalData = data;
+            return new FilterInputStream(in) {
+                @Override
+                public void close() throws IOException {
+                    try {
+                        super.close();
+                    } finally {
+                        try { finalData.close(); } catch (Throwable ignored) {}
+                        FtpClient.this.close();
+                    }
+                }
+            };
+        } catch (IOException e) {
+            try { data.close(); } catch (Throwable ignored) {}
+            close();
+            throw e;
+        }
     }
 
     private void withDataUpload(String cmd, final File src, final ZipUtil.Progress prog) throws IOException {

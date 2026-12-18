@@ -298,6 +298,19 @@ public class ImageViewerActivity extends Activity {
                 shareCurrent();
             }
         }));
+        bottomBar.addView(makeBottomButton("下载", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String src = currentSrc;
+                if (src == null || src.isEmpty()) {
+                    Ui.toast(ImageViewerActivity.this, "当前没有可下载的图片");
+                    return;
+                }
+                String title = (index >= 0 && index < titles.size()) ? titles.get(index) : null;
+                DownloadUtil.downloadWithDialog(ImageViewerActivity.this, src,
+                        DownloadUtil.guessNameFromUrl(src, title == null ? "image.jpg" : title));
+            }
+        }));
         root.addView(bottomBar, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
 
         infoPanel = new LinearLayout(this);

@@ -363,17 +363,39 @@ public class VideoPlayerActivity extends Activity implements TextureView.Surface
         });
         btnFullscreen.setTextSize(11f);
         btnFullscreen.setPadding(dp(1), dp(10), dp(1), dp(10));
-        LinearLayout.LayoutParams r1 = new LinearLayout.LayoutParams(dp(64), dp(44));
+        TextView btnDownload = navBtn("下载", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String curUrl = url;
+                String curTitle = title;
+                if ((curUrl == null || curUrl.isEmpty()) && curIndex >= 0 && curIndex < playlistUrls.size()) {
+                    curUrl = playlistUrls.get(curIndex);
+                    curTitle = curIndex < playlistTitles.size() ? playlistTitles.get(curIndex) : null;
+                }
+                if (curUrl == null || curUrl.isEmpty()) {
+                    Toast.makeText(VideoPlayerActivity.this, "当前没有可下载的视频", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                DownloadUtil.downloadWithDialog(VideoPlayerActivity.this, curUrl,
+                        DownloadUtil.guessNameFromUrl(curUrl, curTitle == null ? "video.mp4" : curTitle));
+            }
+        });
+        btnDownload.setTextSize(11f);
+        btnDownload.setPadding(dp(1), dp(10), dp(1), dp(10));
+        LinearLayout.LayoutParams r1 = new LinearLayout.LayoutParams(dp(56), dp(44));
         r1.rightMargin = dp(1);
-        LinearLayout.LayoutParams r2 = new LinearLayout.LayoutParams(dp(38), dp(44));
+        LinearLayout.LayoutParams r2 = new LinearLayout.LayoutParams(dp(34), dp(44));
         r2.rightMargin = dp(1);
-        LinearLayout.LayoutParams r3 = new LinearLayout.LayoutParams(dp(26), dp(44));
+        LinearLayout.LayoutParams r3 = new LinearLayout.LayoutParams(dp(24), dp(44));
         r3.rightMargin = dp(1);
-        LinearLayout.LayoutParams r4 = new LinearLayout.LayoutParams(dp(34), dp(44));
+        LinearLayout.LayoutParams r4 = new LinearLayout.LayoutParams(dp(32), dp(44));
+        r4.rightMargin = dp(1);
+        LinearLayout.LayoutParams r5 = new LinearLayout.LayoutParams(dp(34), dp(44));
         rightGroup.addView(btnSpeed, r1);
         rightGroup.addView(btnPlaylist, r2);
         rightGroup.addView(btnDots, r3);
         rightGroup.addView(btnFullscreen, r4);
+        rightGroup.addView(btnDownload, r5);
         LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rightLp.rightMargin = dp(2);
         btnRow.addView(rightGroup, rightLp);

@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.cxfile.manager"
-    android:versionCode="56"
-    android:versionName="1.9.12">
+    android:versionCode="57"
+    android:versionName="1.9.13">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
     <uses-permission android:name="android.permission.INTERNET" />
@@ -18,6 +18,8 @@
     <uses-permission android:name="moe.shizuku.manager.permission.API" />
     <!-- 读取已安装应用图标，用于 Android/data 包目录图标 -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <!-- 下载 APK 后拉起系统安装器 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <queries>
         <package android:name="moe.shizuku.privileged.api" />

@@ -7,6 +7,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -202,6 +203,26 @@ public class NetManager {
         } else {
             new WebDavClient(s).download(relPath, dest, prog);
         }
+    }
+
+    /** 从 offset 开始打开远程文件流，用于在线预览/边下边播 */
+    public static InputStream openStream(Server s, String relPath, long offset) throws Exception {
+        return openStream(s, relPath, offset, -1);
+    }
+
+    /** 从 offset 到 endInclusive（含）打开远程文件流 */
+    public static InputStream openStream(Server s, String relPath, long offset, long endInclusive) throws Exception {
+        if (s == null) throw new java.io.IOException("找不到服务器配置");
+        if (isFtp(s.proto)) {
+            FtpClient c = new FtpClient(s);
+            try {
+                return c.openStream(relPath, offset);
+            } catch (Exception e) {
+                try { c.close(); } catch (Throwable ignored) {}
+                throw e;
+            }
+        }
+        return new WebDavClient(s).openStream(relPath, offset, endInclusive);
     }
 
     public static void uploadFile(Server s, File local, String relPath, ZipUtil.Progress prog) throws Exception {

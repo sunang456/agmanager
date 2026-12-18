@@ -1,6 +1,6 @@
 # AG管理器（Android 文件管理器）
 
-> **v1.9.12** · 包名 `com.cxfile.manager` · minSdk 26 / targetSdk 34
+> **v1.9.13** · 包名 `com.cxfile.manager` · minSdk 26 / targetSdk 34
 >
 > 一款纯 Java、无 AndroidX 依赖的安卓文件管理器：默认九宫格开屏，支持单列表 / 双列表 / 九宫格，内置压缩包预览与解压、SMB / FTP / FTPS / WebDAV、Shizuku 受限目录访问、回收站、批量改名与属性查看。
 
@@ -25,7 +25,11 @@
   - 加密压缩包暂不支持输入密码。
 - **局域网与网络存储**
   - SMB 2/3（jcifs-ng，含局域网扫描）、FTP、FTPS（显式 TLS）、WebDAV（HTTP / HTTPS）。
-  - 网络位置统一管理，支持网络目录浏览、复制粘贴上传、新建、重命名、删除、压缩 / 解压、在线预览文本与图片。
+  - 网络位置统一管理，支持网络目录浏览、复制粘贴上传、新建、重命名、删除、压缩 / 解压。
+  - 网络图片 / 视频 / 音频直接在线预览播放；文本、PDF、HTML 等文档优先内置预览。
+  - 勾选文件后右下角「⋮」新增「下载」，视频播放器 / 图片查看器右下角也提供「下载」按钮。
+  - APK 等无法预览的文件保存到系统公共目录 `Download/AG管理器`，下载完成自动拉起系统安装器或打开方式选择；并通过媒体库扫描，在系统「文件管理 → 下载 → AG管理器」中立即可见。
+  - WebDAV 大文件按 1MB 分块校验下载并自动重试，保存后再校验总大小，避免下载损坏。
 - **Shizuku 访问受限目录**
   - 接入 Shizuku 13.1.5，可列出并访问 `Android/data`、`Android/obb` 等目录，自动显示对应应用图标。
 - **内置查看器 / 播放器**
@@ -43,7 +47,7 @@
 ```bash
 chmod +x build.sh
 ./build.sh
-# 产物：build/agmanager-v1.9.12.apk
+# 产物：build/agmanager-v1.9.13.apk
 ```
 
 构建流程：`aapt2 compile/link → javac → D8 (tools/r8-9.6.3.jar) → zip 打包 dex + LibVLC so → zipalign → apksigner`。
@@ -55,12 +59,12 @@ chmod +x build.sh
 
 - 首次启动会引导授予「所有文件访问权限」（Android 11+）。
 - 本应用仅支持 Android 8.0（API 26）及以上。
-- 应用尚未在本仓库声明整体开源许可证；第三方组件遵循各自许可证，详见下方「第三方组件」。
+- 本项目采用 **The Unlicense** 开源协议，代码贡献至公有领域，可自由使用、修改、分发与商用；详见 [LICENSE](LICENSE)。第三方组件遵循各自许可证，详见下方「第三方组件」。
 - 本项目仅进行了模拟器与有限真机场景验证，不同厂商系统与文件系统可能存在差异。
 
 ## 下载
 
-- GitHub Releases 提供打包好的 APK：[AGManager-v1.9.12.apk](https://github.com/sunang456/agmanager/releases/tag/v1.9.12)。
+- GitHub Releases 提供打包好的 APK：[AGManager-v1.9.13.apk](https://github.com/sunang456/agmanager/releases/download/v1.9.13/AGManager-v1.9.13.apk)（[Release 页面](https://github.com/sunang456/agmanager/releases/tag/v1.9.13)）。
 - 仓库只保存源码与离线依赖，不包含正式签名私钥。
 
 ## 第三方组件
@@ -435,3 +439,11 @@ chmod +x build.sh
 - 左上角「☰」新增「回收站」入口（带项目数与当前保留天数），删除本地文件/文件夹改为移入 `.AG回收站`，支持查看原路径、删除时间、大小与剩余天数。
 - 回收站内支持恢复、单个永久删除（需二次确认）和永久清空回收站（需确认）；可设置保留天数（1–3650 天，默认 30 天），启动、修改天数及手动操作时会清理过期项目。
 - 仅对当前应用可直接读写的本地文件生效；SMB / FTP / WebDAV 与受限目录（Android/data 等）仍为永久删除，并在删除确认框中明确区分。
+
+## v1.9.13（2026-12-18）
+- 网络文件体验：视频播放器、图片查看器右下角新增「下载」；网络图片 / 视频 / 音频直接在线预览，文本、PDF、HTML 等文档优先内置预览。
+- APK 等无法预览的网络文件改存系统公共目录 `Download/AG管理器`，下载完成后直接拉起系统安装器 / 打开方式选择；未授予「安装未知应用」权限时引导到系统设置。
+- 下载完成通知 MediaScanner，系统「文件管理 → 下载 → AG管理器」里可见；勾选文件后右下角「⋮」新增「下载」支持批量下载。
+- WebDAV 大文件改用 1MB 分块 Range 校验下载，分块不完整自动重试，保存后校验总大小，修复大 APK 下载后损坏的问题。
+- 新增 `DownloadUtil`、`NetHttpProxy`，补全 FTP / FTPS / WebDAV 的 Range 流式读取。
+- 仓库新增 **The Unlicense** 开源协议（公有领域）。

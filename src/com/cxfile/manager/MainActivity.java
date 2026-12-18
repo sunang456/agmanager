@@ -68,6 +68,7 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 
 import jcifs.smb.SmbFile;
+import jcifs.smb.SmbRandomAccessFile;
 import rikka.shizuku.Shizuku;
 
 public class MainActivity extends Activity implements Pane.Host {
@@ -2302,6 +2303,19 @@ public class MainActivity extends Activity implements Pane.Host {
                     }
                 });
             }
+            final List<FileItem> remoteForDownload = new ArrayList<>();
+            for (FileItem x : selForExtract) {
+                if (x != null && !x.isDir && !x.isServerNode && !x.isShareNode && x.isNet()) remoteForDownload.add(x);
+            }
+            if (!remoteForDownload.isEmpty()) {
+                labels.add("下载");
+                acts.add(new Runnable() {
+                    @Override
+                    public void run() {
+                        downloadSelectedToPublic(remoteForDownload);
+                    }
+                });
+            }
             labels.add("重命名");
             acts.add(new Runnable() {
                 @Override
@@ -2404,24 +2418,28 @@ public class MainActivity extends Activity implements Pane.Host {
         }
         if (files.size() == 1) {
             final FileItem f = files.get(0);
-            if (f.netProto > 0) {
-                openNetFile(p, f);
-            } else if (f.isSmb) {
+            if (f.netProto > 0 || f.isSmb) {
                 taskResultFile = null;
                 runTask("正在下载 " + f.name, true, "已下载", new Task() {
                     @Override
                     public String run(ZipUtil.Progress prog) {
-                        taskResultFile = downloadRemoteFile(f, prog);
-                        return taskResultFile == null ? "下载失败，请检查网络连接" : null;
+                        try {
+                            taskResultFile = downloadPublicFileOrThrow(f, prog);
+                            return null;
+                        } catch (Throwable t) {
+                            taskResultFile = null;
+                            String m = t.getMessage();
+                            return "下载失败：" + (m == null || m.isEmpty() ? t.getClass().getSimpleName() : m);
+                        }
                     }
                 }, new Runnable() {
                     @Override
                     public void run() {
-                        if (taskResultFile != null) openLocalFile(taskResultFile);
+                        if (taskResultFile != null) DownloadUtil.openSavedFile(MainActivity.this, taskResultFile);
                     }
                 });
             } else {
-                openLocalFile(new File(f.path));
+                DownloadUtil.openSavedFile(MainActivity.this, new File(f.path));
             }
             return;
         }
@@ -3151,23 +3169,32 @@ public class MainActivity extends Activity implements Pane.Host {
         }
         if (it.isSmb) {
             final FileItem item = it;
-            taskResultFile = null;
-            runTask("正在下载 " + it.name, true, "已下载", new Task() {
-                @Override
-                public String run(ZipUtil.Progress prog) {
-                    taskResultFile = downloadRemoteFile(item, prog);
-                    return taskResultFile == null ? "下载失败，请检查网络连接" : null;
-                }
-            }, new Runnable() {
-                @Override
-                public void run() {
-                    if (taskResultFile != null) {
-                        if (!openBuiltInFile(taskResultFile, item.name)) openLocalFile(taskResultFile);
+            if (isBuiltInPreviewName(item.name)) {
+                taskResultFile = null;
+                runTask("正在加载预览 " + it.name, true, "预览已就绪", new Task() {
+                    @Override
+                    public String run(ZipUtil.Progress prog) {
+                        taskResultFile = downloadRemoteFile(item, prog);
+                        return taskResultFile == null ? "加载失败，请检查网络连接" : null;
                     }
-                }
-            });
+                }, new Runnable() {
+                    @Override
+                    public void run() {
+                        if (taskResultFile != null) {
+                            if (!openBuiltInFile(taskResultFile, item.name)) openLocalFile(taskResultFile);
+                        }
+                    }
+                });
+            } else {
+                // APK、Office 文档等无法内置预览的格式：保存到公共「下载」目录，随后触发安装/打开，系统文件管理器可见
+                downloadAndOpenPublic(item);
+            }
         } else {
-            openLocalFile(new File(it.path));
+            if (it.kind == FileItem.KIND_APK || (it.name != null && it.name.toLowerCase(Locale.ROOT).endsWith(".apk"))) {
+                DownloadUtil.installApk(this, new File(it.path));
+            } else {
+                openLocalFile(new File(it.path));
+            }
         }
     }
 
@@ -3309,10 +3336,17 @@ public class MainActivity extends Activity implements Pane.Host {
         titles.clear();
         List<FileItem> items = (p != null && p.adapter != null) ? p.adapter.items : null;
         boolean smb = it.isSmb;
+        boolean net = it.netProto > 0;
         if (items != null) {
             for (FileItem f : items) {
                 if (f == null || f.isDir || f.isServerNode || f.isShareNode) continue;
-                if (f.isSmb != smb) continue;
+                if (smb) {
+                    if (!f.isSmb) continue;
+                } else if (net) {
+                    if (f.isSmb || f.netProto != it.netProto || f.serverId == null || !f.serverId.equals(it.serverId)) continue;
+                } else {
+                    if (f.isNet()) continue;
+                }
                 boolean match;
                 if (kind == FileItem.KIND_IMAGE) {
                     match = f.kind == FileItem.KIND_IMAGE || Pane.isImageName(f.name);
@@ -3322,15 +3356,8 @@ public class MainActivity extends Activity implements Pane.Host {
                     match = f.kind == FileItem.KIND_VIDEO || isSmbVideoName(f.name);
                 }
                 if (!match) continue;
-                String u;
-                if (smb) {
-                    if (f.serverId == null || f.share == null || f.path == null) continue;
-                    u = SmbHttpProxy.urlFor(f.serverId, f.share, f.path, f.size);
-                    if (u == null) continue;
-                } else {
-                    if (f.path == null) continue;
-                    u = f.path;
-                }
+                String u = mediaUrlFor(f);
+                if (u == null) continue;
                 urls.add(u);
                 titles.add(f.name);
             }
@@ -3351,7 +3378,17 @@ public class MainActivity extends Activity implements Pane.Host {
             if (it.serverId == null || it.share == null || it.path == null) return null;
             return SmbHttpProxy.urlFor(it.serverId, it.share, it.path, it.size);
         }
+        if (it.netProto > 0) {
+            if (it.serverId == null || it.path == null) return null;
+            return NetHttpProxy.urlFor(it.serverId, it.path, it.size);
+        }
         return it.path;
+    }
+
+    /** 是否能交给内置查看器预览（PDF / 网页 / Word / 文本） */
+    static boolean isBuiltInPreviewName(String name) {
+        String low = name == null ? "" : name.toLowerCase(Locale.ROOT);
+        return low.endsWith(".pdf") || isWebName(low) || low.endsWith(".docx") || Pane.isTextName(low);
     }
 
     private void openVideoPlayer(Pane p, FileItem it) {
@@ -6241,15 +6278,203 @@ public class MainActivity extends Activity implements Pane.Host {
         return d;
     }
 
-    /** 打开 FTP / FTPS / WebDAV 文件：下载到缓存后按类型打开（内置查看器优先，其次系统应用） */
+    /** 打开 FTP / FTPS / WebDAV 文件：媒体走本地 HTTP 代理在线预览；文档用内置查看器；APK 等保存到公共下载目录再安装/打开 */
     private void openNetFile(final Pane p, final FileItem it) {
         if (it == null || it.isDir) return;
+        if (it.kind == FileItem.KIND_IMAGE || Pane.isImageName(it.name)) {
+            openImageViewer(p, it);
+            return;
+        }
+        if (it.kind == FileItem.KIND_VIDEO || isSmbVideoName(it.name)) {
+            openVideoPlayer(p, it);
+            return;
+        }
+        if (it.kind == FileItem.KIND_AUDIO || isAudioName(it.name)) {
+            openAudioPlayer(p, it);
+            return;
+        }
+        if (isBuiltInPreviewName(it.name)) {
+            taskResultFile = null;
+            runTask("正在加载预览 " + it.name, true, "预览已就绪", new Task() {
+                @Override
+                public String run(ZipUtil.Progress prog) {
+                    try {
+                        taskResultFile = downloadNetFileOrThrow(it, prog);
+                        return null;
+                    } catch (Throwable t) {
+                        taskResultFile = null;
+                        String m = t.getMessage();
+                        if (m == null || m.isEmpty()) m = t.getClass().getSimpleName();
+                        return "加载失败：" + m;
+                    }
+                }
+            }, new Runnable() {
+                @Override
+                public void run() {
+                    if (taskResultFile == null) return;
+                    if (openBuiltInFile(taskResultFile, it.name)) return;
+                    openLocalFile(taskResultFile);
+                }
+            });
+            return;
+        }
+        downloadAndOpenPublic(it);
+    }
+
+    private InputStream openRemoteStream(FileItem it, long offset) throws Exception {
+        if (it.netProto > 0) {
+            NetManager.Server s = NetManager.find(it.serverId);
+            if (s == null) throw new IOException("找不到服务器配置，请重新添加");
+            return NetManager.openStream(s, it.path, offset);
+        }
+        if (it.isSmb) {
+            SmbManager.Server s = SmbManager.find(it.serverId);
+            if (s == null) throw new IOException("找不到 SMB 服务器配置");
+            if (offset <= 0) return SmbManager.file(s, it.share, it.path).getInputStream();
+            SmbRandomAccessFile raf = new SmbRandomAccessFile(SmbManager.file(s, it.share, it.path), "r");
+            raf.seek(offset);
+            final SmbRandomAccessFile finalRaf = raf;
+            return new InputStream() {
+                @Override
+                public int read() throws IOException {
+                    try { return finalRaf.read(); } catch (Throwable t) { throw new IOException(t.getMessage()); }
+                }
+
+                @Override
+                public int read(byte[] b, int off, int len) throws IOException {
+                    try { return finalRaf.read(b, off, len); } catch (Throwable t) { throw new IOException(t.getMessage()); }
+                }
+
+                @Override
+                public void close() {
+                    try { finalRaf.close(); } catch (Throwable ignored) {}
+                }
+            };
+        }
+        throw new IOException("不是网络文件");
+    }
+
+    /** 把网络文件下载到系统「下载/AG管理器」，返回最终文件；失败抛异常，取消时抛「已取消」 */
+    private File downloadPublicFileOrThrow(final FileItem it, ZipUtil.Progress p) throws Exception {
+        if (it == null) throw new IOException("文件为空");
+        if (it.isDir) throw new IOException("只能下载文件");
+        File dir = DownloadUtil.downloadDir(this);
+        if (!dir.exists()) dir.mkdirs();
+        if (!dir.canWrite()) throw new IOException("无法写入下载目录：" + dir.getAbsolutePath());
+        File out = DownloadUtil.uniqueFile(dir, it.name);
+        File tmp = new File(dir, out.getName() + ".part");
+        long total = it.size;
+        try {
+            boolean webdav = it.netProto == NetManager.PROTO_WEBDAV || it.netProto == NetManager.PROTO_WEBDAVS;
+            if (webdav && total > 0) {
+                downloadWebDavChunked(it, tmp, total, p);
+            } else {
+                long done = 0, last = 0;
+                try (InputStream in = openRemoteStream(it, 0); OutputStream os = new FileOutputStream(tmp)) {
+                    byte[] buf = new byte[64 * 1024];
+                    int r;
+                    while ((r = in.read(buf)) > 0) {
+                        if (taskCancelled) throw new IOException("已取消");
+                        os.write(buf, 0, r);
+                        done += r;
+                        if (p != null && System.currentTimeMillis() - last > 100) {
+                            last = System.currentTimeMillis();
+                            p.onProgress("正在下载 " + it.name + "  " + Ui.fmtSize(done) + (total > 0 ? " / " + Ui.fmtSize(total) : ""), done, total);
+                        }
+                    }
+                    os.flush();
+                }
+                if (total > 0 && done != total) {
+                    throw new IOException("下载数据不完整（" + done + " / " + total + " 字节），请重试");
+                }
+            }
+        } catch (Throwable t) {
+            try { tmp.delete(); } catch (Throwable ignored) {}
+            if (taskCancelled) throw new IOException("已取消");
+            if (t instanceof Exception) throw (Exception) t;
+            String m = t.getMessage();
+            throw new IOException(m == null || m.isEmpty() ? t.getClass().getSimpleName() : m);
+        }
+        if (taskCancelled) {
+            try { tmp.delete(); } catch (Throwable ignored) {}
+            throw new IOException("已取消");
+        }
+        if (out.exists()) out.delete();
+        if (!tmp.renameTo(out)) {
+            try (InputStream in = new FileInputStream(tmp); OutputStream os = new FileOutputStream(out)) {
+                byte[] buf = new byte[64 * 1024];
+                int n;
+                while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
+            } finally {
+                try { tmp.delete(); } catch (Throwable ignored) {}
+            }
+        }
+        if (out.length() != total && total > 0) {
+            try { out.delete(); } catch (Throwable ignored) {}
+            throw new IOException("保存后文件大小不一致，已删除，请重试");
+        }
+        DownloadUtil.scanFile(this, out);
+        return out;
+    }
+
+    /** WebDAV 大文件分块校验下载：每块 1MB，长度不足自动重试，避免单条长连接中途丢字节导致 APK 损坏 */
+    private void downloadWebDavChunked(final FileItem it, File tmp, long total, ZipUtil.Progress p) throws Exception {
+        NetManager.Server s = NetManager.find(it.serverId);
+        if (s == null) throw new IOException("找不到服务器配置，请重新添加");
+        final int CHUNK = 1024 * 1024;
+        byte[] chunk = new byte[CHUNK];
+        long offset = 0, last = 0;
+        try (OutputStream os = new FileOutputStream(tmp)) {
+            while (offset < total) {
+                if (taskCancelled) throw new IOException("已取消");
+                int need = (int) Math.min(CHUNK, total - offset);
+                boolean ok = false;
+                Exception lastErr = null;
+                for (int attempt = 0; attempt < 6 && !ok; attempt++) {
+                    if (taskCancelled) throw new IOException("已取消");
+                    try (InputStream in = NetManager.openStream(s, it.path, offset, offset + need - 1)) {
+                        int got = 0;
+                        while (got < need) {
+                            int r = in.read(chunk, got, need - got);
+                            if (r < 0) break;
+                            got += r;
+                            if (taskCancelled) throw new IOException("已取消");
+                            if (p != null && System.currentTimeMillis() - last > 100) {
+                                last = System.currentTimeMillis();
+                                p.onProgress("正在下载 " + it.name + "  " + Ui.fmtSize(offset + got) + " / " + Ui.fmtSize(total), offset + got, total);
+                            }
+                        }
+                        if (got == need) {
+                            os.write(chunk, 0, need);
+                            offset += need;
+                            ok = true;
+                        } else {
+                            lastErr = new IOException("分块数据不完整（" + got + " / " + need + " 字节）");
+                        }
+                    } catch (Throwable t) {
+                        if (taskCancelled) throw new IOException("已取消");
+                        if (t instanceof IOException) lastErr = (IOException) t;
+                        else lastErr = new IOException(t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
+                    }
+                }
+                if (!ok) {
+                    throw new IOException("下载数据校验失败，已重试 6 次" + (lastErr == null ? "" : "：" + lastErr.getMessage()));
+                }
+            }
+            os.flush();
+        }
+        if (offset != total) throw new IOException("下载数据不完整（" + offset + " / " + total + " 字节）");
+    }
+
+    /** 点击网络 APK/无法预览的文件：下载到公共下载目录，完成后直接拉起安装器或打开方式选择 */
+    private void downloadAndOpenPublic(final FileItem it) {
+        final FileItem item = it;
         taskResultFile = null;
-        runTask("正在下载 " + it.name, true, "已下载", new Task() {
+        runTask("正在下载 " + item.name, true, "已下载到 Download/AG管理器", new Task() {
             @Override
             public String run(ZipUtil.Progress prog) {
                 try {
-                    taskResultFile = downloadNetFileOrThrow(it, prog);
+                    taskResultFile = downloadPublicFileOrThrow(item, prog);
                     return null;
                 } catch (Throwable t) {
                     taskResultFile = null;
@@ -6261,11 +6486,72 @@ public class MainActivity extends Activity implements Pane.Host {
         }, new Runnable() {
             @Override
             public void run() {
-                if (taskResultFile == null) return;
-                if (openBuiltInFile(taskResultFile, it.name)) return;
-                openLocalFile(taskResultFile);
+                if (taskResultFile != null) DownloadUtil.openSavedFile(MainActivity.this, taskResultFile);
             }
         });
+    }
+
+    /** 勾选文件后右下角 ⋮ → 下载：批量保存到公共下载目录 */
+    private void downloadSelectedToPublic(final List<FileItem> files) {
+        if (files == null || files.isEmpty()) return;
+        final List<FileItem> list = new ArrayList<>(files);
+        final File dir = DownloadUtil.downloadDir(this);
+        final List<File> saved = new ArrayList<>();
+        runTask("正在下载 " + list.size() + " 个文件", true, "已下载到 Download/AG管理器", new Task() {
+            @Override
+            public String run(ZipUtil.Progress prog) {
+                for (int i = 0; i < list.size(); i++) {
+                    if (taskCancelled) return "已取消";
+                    final FileItem f = list.get(i);
+                    final int idx = i;
+                    final ZipUtil.Progress sub = new ZipUtil.Progress() {
+                        @Override
+                        public void onProgress(String message, long done, long total) {
+                            prog.onProgress("[" + (idx + 1) + "/" + list.size() + "] " + message, done, total);
+                        }
+                    };
+                    try {
+                        saved.add(downloadPublicFileOrThrow(f, sub));
+                    } catch (Throwable t) {
+                        if (taskCancelled) return "已取消";
+                        String m = t.getMessage();
+                        return "下载失败：" + f.name + "\n" + (m == null || m.isEmpty() ? t.getClass().getSimpleName() : m);
+                    }
+                }
+                return null;
+            }
+        }, new Runnable() {
+            @Override
+            public void run() {
+                showDownloadFinishedDialog(dir, saved);
+            }
+        });
+    }
+
+    private void showDownloadFinishedDialog(File dir, List<File> saved) {
+        if (saved == null || saved.isEmpty()) return;
+        StringBuilder sb = new StringBuilder();
+        sb.append("已保存 ").append(saved.size()).append(" 个文件到：\n").append(dir.getAbsolutePath()).append("\n\n");
+        int maxShow = Math.min(saved.size(), 12);
+        for (int i = 0; i < maxShow; i++) {
+            sb.append(saved.get(i).getName()).append('\n');
+        }
+        if (saved.size() > maxShow) sb.append("…还有 ").append(saved.size() - maxShow).append(" 个文件\n");
+        sb.append("\n在系统「文件管理 → 下载 → AG管理器」里也能看到。");
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle("下载完成")
+                .setMessage(sb.toString())
+                .setNegativeButton("好", null);
+        if (saved.size() == 1 && saved.get(0).getName().toLowerCase(Locale.ROOT).endsWith(".apk")) {
+            final File apk = saved.get(0);
+            b.setPositiveButton("安装", new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface d, int w) {
+                    DownloadUtil.installApk(MainActivity.this, apk);
+                }
+            });
+        }
+        b.show();
     }
 
     private File downloadNetFileOrThrow(final FileItem it, ZipUtil.Progress p) throws Exception {

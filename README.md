@@ -4,7 +4,7 @@
   <img src="assets/icon.png" alt="AG管理器应用图标" width="240" height="240">
 </p>
 
-> **v1.9.17** · 包名 `com.cxfile.manager` · minSdk 26 / targetSdk 34
+> **v1.9.18** · 包名 `com.cxfile.manager` · minSdk 26 / targetSdk 34
 >
 > 一款纯 Java、无 AndroidX 依赖的安卓文件管理器：默认九宫格开屏，支持单列表 / 双列表 / 九宫格，内置压缩包预览与解压、SMB / FTP / FTPS / WebDAV、Shizuku 受限目录访问、回收站、批量改名与属性查看。
 
@@ -54,7 +54,7 @@
 ```bash
 chmod +x build.sh
 ./build.sh
-# 产物：build/agmanager-v1.9.17.apk
+# 产物：build/agmanager-v1.9.18.apk
 ```
 
 构建流程：`aapt2 compile/link → javac → D8 (tools/r8-9.6.3.jar) → zip 打包 dex + LibVLC so → zipalign → apksigner`。
@@ -71,7 +71,7 @@ chmod +x build.sh
 
 ## 下载
 
-- GitHub Releases 提供打包好的 APK：[AGManager-v1.9.17.apk](https://github.com/sunang456/agmanager/releases/download/v1.9.17/AGManager-v1.9.17.apk)（[Release 页面](https://github.com/sunang456/agmanager/releases/tag/v1.9.17)）。
+- GitHub Releases 提供打包好的 APK：[AGManager-v1.9.18.apk](https://github.com/sunang456/agmanager/releases/download/v1.9.18/AGManager-v1.9.18.apk)（[Release 页面](https://github.com/sunang456/agmanager/releases/tag/v1.9.18)）。
 - 仓库只保存源码与离线依赖，不包含正式签名私钥。
 
 ## 第三方组件
@@ -96,6 +96,12 @@ chmod +x build.sh
 本项目的源码、界面设计、文案与文档由 AI 辅助生成，并经人工提出需求、测试与迭代。AI 生成内容可能包含漏洞、错误或与最新 Android 版本不兼容之处；在设备上执行删除、批量改名、解压覆盖等操作前，请先做好数据备份。本项目按「现状」提供，不附带任何明示或暗示的担保。
 
 ## 历史更新记录
+
+## v1.9.18（2026-12-18）
+- 修复搜索「长按定位」第二次起不生效：在同一目录再次搜索并长按同一文件时，目录列表内容未变化（`unchanged` 分支）会跳过定位逻辑；现在无论列表是否变化，加载完成后都会选中、滚动到并高亮目标文件。
+- 搜索结果里打开的图片 / 视频 / 音频改为以「本次搜索匹配到的同类型结果」作为切换列表：图片查看器左右箭头与滑动在搜索结果间切换（显示 `序号 / 总数`），视频播放器「上一条 / 下一条」和播放列表列出搜索结果中的视频（标题显示「播放列表 · 搜索结果」）；相同搜索词命中的跨目录文件也会一起进入列表。
+- 新增 `searchFoundRef / searchMediaScope` 与 `collectMediaList` 搜索范围分支；视频播放器支持 `listLabel` extra。
+- 搜索面板再次打开时预填上次关键词并自动全选，直接输入新关键词即可覆盖，无需先手动删除旧词。
 
 ## v1.9.17（2026-12-18）
 - 搜索结果重做：从单行文字（emoji + 文件名 + 父目录）改成带缩略图的直角列表行，图片与视频显示真实封面帧，其它类型显示类型图标；每行下方标出类型、文件大小与所在目录，长路径改为中间省略。

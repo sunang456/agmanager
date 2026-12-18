@@ -113,6 +113,8 @@ public class VideoPlayerActivity extends Activity implements TextureView.Surface
     private int curIndex = 0;
     private boolean playlistVisible = false;
     private FrameLayout playlistOverlay;
+    /** 播放列表来源说明：默认「当前文件夹」，从搜索结果打开时为「搜索结果」 */
+    private String listLabel = "当前文件夹";
     private LinearLayout playlistList;
     private TextView playlistHeader;
     private TextView btnPlaylist;
@@ -145,6 +147,8 @@ public class VideoPlayerActivity extends Activity implements TextureView.Surface
 
         url = getIntent().getStringExtra("url");
         title = getIntent().getStringExtra("title");
+        String lbl = getIntent().getStringExtra("listLabel");
+        if (lbl != null && !lbl.isEmpty()) listLabel = lbl;
         ArrayList<String> pu = getIntent().getStringArrayListExtra("urls");
         ArrayList<String> pt = getIntent().getStringArrayListExtra("titles");
         if (pu != null && !pu.isEmpty()) {
@@ -1535,7 +1539,7 @@ public class VideoPlayerActivity extends Activity implements TextureView.Surface
     private void openPlaylist() {
         if (playlistUrls.isEmpty()) return;
         rebuildPlaylistRows();
-        playlistHeader.setText("播放列表  (" + (curIndex + 1) + "/" + playlistUrls.size() + ") · 当前文件夹");
+        playlistHeader.setText("播放列表  (" + (curIndex + 1) + "/" + playlistUrls.size() + ") · " + listLabel);
         playlistVisible = true;
         playlistOverlay.setVisibility(View.VISIBLE);
         ui.removeCallbacks(hideTask);

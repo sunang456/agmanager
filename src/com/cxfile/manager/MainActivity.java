@@ -117,6 +117,10 @@ public class MainActivity extends Activity implements Pane.Host {
     private EditText searchInput;
     private LinearLayout searchResultsBox;
     private String lastSearchQuery = "";
+    /** 最近一次搜索的结果列表：搜索结果里打开图片/视频/音频时，用搜索结果里同类型条目作为查看器/播放器列表 */
+    private List<FileItem> searchFoundRef = new ArrayList<>();
+    /** 非空时 collectMediaList 改从该列表（搜索结果）收集媒体，而不是当前窗格里的同目录条目 */
+    private List<FileItem> searchMediaScope = null;
     /** 内置 Root 终端：上次执行的命令与输出 */
     private String rootTermCmd = "";
     private String rootTermOut = "";
@@ -3418,7 +3422,8 @@ public class MainActivity extends Activity implements Pane.Host {
     private void collectMediaList(Pane p, FileItem it, int kind, ArrayList<String> urls, ArrayList<String> titles) {
         urls.clear();
         titles.clear();
-        List<FileItem> items = (p != null && p.adapter != null) ? p.adapter.items : null;
+        List<FileItem> items = searchMediaScope != null ? searchMediaScope
+                : ((p != null && p.adapter != null) ? p.adapter.items : null);
         boolean smb = it.isSmb;
         boolean net = it.netProto > 0;
         if (items != null) {
@@ -3499,6 +3504,7 @@ public class MainActivity extends Activity implements Pane.Host {
             vi.putExtra("index", index);
             vi.putExtra("url", urls.get(index));
             vi.putExtra("title", titles.get(index));
+            if (searchMediaScope != null) vi.putExtra("listLabel", "搜索结果");
             startActivity(vi);
         } catch (Throwable t) {
             Ui.toast(this, "无法打开播放器: " + t.getMessage());
@@ -4088,6 +4094,10 @@ public class MainActivity extends Activity implements Pane.Host {
         final EditText input = new EditText(this);
         input.setHint("输入文件名关键词");
         input.setText(lastSearchQuery == null ? "" : lastSearchQuery);
+        if (lastSearchQuery != null && !lastSearchQuery.isEmpty()) {
+            // 预填上次关键词并全选：直接打字即覆盖，不用手动删掉旧词
+            input.setSelection(0, lastSearchQuery.length());
+        }
         input.setSingleLine(true);
         input.setTextSize(13f);
         input.setTextColor(Ui.COLOR_TEXT);
@@ -4125,6 +4135,11 @@ public class MainActivity extends Activity implements Pane.Host {
             public void run() {
                 try {
                     input.requestFocus();
+                    // requestFocus 会把光标挪到末尾，这里在获得焦点后再全选上次关键词，直接打字即可覆盖
+                    if (lastSearchQuery != null && !lastSearchQuery.isEmpty()
+                            && input.getText() != null && input.getText().length() == lastSearchQuery.length()) {
+                        input.setSelection(0, input.getText().length());
+                    }
                     android.view.inputmethod.InputMethodManager imm =
                             (android.view.inputmethod.InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
                     if (imm != null) imm.showSoftInput(input, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
@@ -4169,6 +4184,7 @@ public class MainActivity extends Activity implements Pane.Host {
                         if (isFinishing()) return;
                         if (!rightSubOpen || !SUB_SEARCH.equals(rightSubKind) || searchResultsBox != results) return;
                         results.removeAllViews();
+                        searchFoundRef = new ArrayList<>();
                         if (ferr != null) {
                             results.addView(subNote(ferr));
                             return;
@@ -4177,6 +4193,7 @@ public class MainActivity extends Activity implements Pane.Host {
                             results.addView(subNote("没有找到匹配项"));
                             return;
                         }
+                        searchFoundRef = new ArrayList<>(found);
                         results.addView(subNote("找到 " + found.size() + " 项（最多 300 项）· 点击直接打开，长按定位到所在目录"));
                         for (int i = 0; i < found.size(); i++) {
                             results.addView(buildSearchResultRow(found.get(i)));
@@ -4308,7 +4325,18 @@ public class MainActivity extends Activity implements Pane.Host {
             return;
         }
         hideAllPanels();
-        openItem(active, f);
+        boolean media = f.kind == FileItem.KIND_IMAGE || f.kind == FileItem.KIND_VIDEO || f.kind == FileItem.KIND_AUDIO;
+        if (media) {
+            // 从搜索结果打开的图片 / 视频 / 音频：查看器左右切换、播放器「上一条 / 下一条」和播放列表，都用这次搜索匹配到的同类型结果
+            searchMediaScope = new ArrayList<>(searchFoundRef);
+            try {
+                openItem(active, f);
+            } finally {
+                searchMediaScope = null;
+            }
+        } else {
+            openItem(active, f);
+        }
     }
 
     /** 搜索结果长按：跳到文件所在目录、滚到它并高亮选中 */

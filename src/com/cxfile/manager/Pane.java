@@ -1119,13 +1119,13 @@ public class Pane {
                                 refreshBigCard();
                                 // 同一个 UI 消息里立刻恢复滚动（数据刚换上去就定位，不等下一帧）
                                 if (fres != null) restoreScroll(scrollKey);
-                                // 搜索结果的「定位」：目录加载完成后选中并滚到该条目
-                                if (pendingRevealKey != null) applyPendingReveal();
                             } else if (ferr != null) {
                                 empty.setText("加载失败：" + ferr);
                                 empty.setVisibility(View.VISIBLE);
                             }
                             if (!unchanged) act.onSelectionChanged(Pane.this);
+                            // 搜索结果的「定位」：不论目录列表是否变化，加载完成后都选中并滚到该条目
+                            if (pendingRevealKey != null) applyPendingReveal();
                             if (onDone != null) {
                                 try {
                                     onDone.run();

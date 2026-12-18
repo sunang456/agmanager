@@ -109,6 +109,8 @@ public class MainActivity extends Activity implements Pane.Host {
     /** 访问权限二级页的滚动位置（执行 Root 命令刷新页面时保持不跳回顶部） */
     private int permScrollY = 0;
     private int rightPermScrollY = 0;
+    /** 等待通知权限结果后启动的后台下载任务 */
+    private List<FileItem> pendingBgDownload;
     /** 搜索二级页的输入框与结果容器 */
     private EditText searchInput;
     private LinearLayout searchResultsBox;
@@ -271,6 +273,13 @@ public class MainActivity extends Activity implements Pane.Host {
         for (int r : grantResults) if (r == PackageManager.PERMISSION_GRANTED) any = true;
         if (requestCode == 2 || requestCode == 3) {
             Ui.toast(this, any ? "权限已授权" : "权限未授权，可稍后在此重新申请");
+        } else if (requestCode == 4) {
+            Ui.toast(this, any ? "通知权限已授权，后台下载会显示进度通知" : "未授权通知权限：仍可后台下载，但通知栏不会显示进度");
+            final List<FileItem> pending = pendingBgDownload;
+            pendingBgDownload = null;
+            if (pending != null && !pending.isEmpty()) {
+                startBackgroundDownload(pending);
+            }
         }
         refreshPermissionPageAfterResume();
     }
@@ -669,9 +678,9 @@ public class MainActivity extends Activity implements Pane.Host {
         }
     }
 
-    /** 兼容旧入口：直接打开左侧权限二级页 */
+    /** 从右上角菜单/权限入口统一打开右侧权限设置二级页 */
     private void openPermissionPanel() {
-        openPermissionSub(true);
+        openPermissionSub(false);
     }
 
     private void hideDrawer() {
@@ -1106,7 +1115,7 @@ public class MainActivity extends Activity implements Pane.Host {
         }
         if (fromLeft) permScrollY = savedY; else rightPermScrollY = savedY;
         panel.removeAllViews();
-        addSubHeader(panel, "访问权限", "文件访问 · 临时 Root · Shizuku", new Runnable() {
+        addSubHeader(panel, "权限设置", "路径访问 · 通知 · 后台下载 · 临时 Root · Shizuku", new Runnable() {
             @Override
             public void run() {
                 if (fromLeft) {
@@ -1133,8 +1142,8 @@ public class MainActivity extends Activity implements Pane.Host {
             }
         });
 
-        // ========== 文件访问 ==========
-        addDrawerSection(content, "文件访问");
+        // ========== 路径访问与通知 ==========
+        addDrawerSection(content, "路径访问与通知");
         if (Build.VERSION.SDK_INT >= 30) {
             final boolean all = Environment.isExternalStorageManager();
             addPermCard(content,
@@ -1191,6 +1200,62 @@ public class MainActivity extends Activity implements Pane.Host {
                         }
                     });
         }
+
+        // 通知权限：后台下载进度与完成通知
+        if (Build.VERSION.SDK_INT >= 33) {
+            final boolean notifOk = checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
+            addPermCard(content,
+                    "通知权限（后台下载进度）",
+                    notifOk ? "已授权" : "未授权",
+                    notifOk,
+                    "勾选文件后台下载大文件时，在通知栏显示实时进度、取消按钮和完成提示；Android 13 及以上需要授予通知权限",
+                    notifOk ? null : "去授权",
+                    new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            if (Build.VERSION.SDK_INT >= 33) {
+                                requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 4);
+                            }
+                        }
+                    });
+        } else {
+            addPermCard(content,
+                    "通知权限（后台下载进度）",
+                    "已授权（系统默认开启）",
+                    true,
+                    "后台下载时会在通知栏显示实时进度和完成提示",
+                    null, null);
+        }
+
+        // 后台保活：忽略电池优化，避免系统省电策略中断长时间后台下载
+        boolean batteryOk = true;
+        try {
+            android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+            batteryOk = pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
+        } catch (Throwable ignored) {
+        }
+        final boolean batteryOkNow = batteryOk;
+        addPermCard(content,
+                "后台运行（电池优化）",
+                batteryOkNow ? "不受限制" : "可能被系统清理",
+                batteryOkNow,
+                "长时间后台下载建议将 AG管理器 设为「不受限制」；部分手机在省电模式下仍可能限制后台网络",
+                batteryOkNow ? null : "去设置",
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        try {
+                            startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+                        } catch (Throwable t) {
+                            try {
+                                startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.parse("package:" + getPackageName())));
+                            } catch (Throwable ignored) {
+                                Ui.toast(MainActivity.this, "无法打开系统设置");
+                            }
+                        }
+                    }
+                });
 
         // ========== 临时 Root（内置持久 su 会话 + 高权限执行） ==========
         addDrawerSection(content, "临时 Root（内置）");
@@ -1307,6 +1372,20 @@ public class MainActivity extends Activity implements Pane.Host {
                 }
             }
         });
+        if (Build.VERSION.SDK_INT >= 26) {
+            addDrawerItemAngular(content, "打开系统通知设置", false, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    try {
+                        Intent ni = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+                        ni.putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+                        startActivity(ni);
+                    } catch (Throwable t) {
+                        Ui.toast(MainActivity.this, "无法打开系统通知设置");
+                    }
+                }
+            });
+        }
     }
 
     /** 直角权限状态卡片 */
@@ -1780,7 +1859,7 @@ public class MainActivity extends Activity implements Pane.Host {
         });
 
         addDrawerSection(content, "其他");
-        addDrawerItem(content, "访问权限（临时 Root / Shizuku）  ›", false, new View.OnClickListener() {
+        addDrawerItem(content, "权限设置（访问路径 / 通知 / 后台下载 / Shizuku）  ›", false, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 openPermissionSub(false);
@@ -2919,7 +2998,7 @@ public class MainActivity extends Activity implements Pane.Host {
         actions.add(2);
         items.add("设置 / 配色");
         actions.add(4);
-        items.add("权限设置");
+        items.add("权限设置（访问路径 / 通知）");
         actions.add(5);
         items.add("关于 / 使用说明");
         actions.add(6);
@@ -3081,6 +3160,9 @@ public class MainActivity extends Activity implements Pane.Host {
                 + "· 配色可切换：森林绿 / 天空蓝 / 香芋紫 / 蜜桃粉 / 活力橙 / 青碧 / 落日红 / 石墨灰\n"
                 + "· 内置查看器/播放器：视频（系统 MediaPlayer + LibVLC 双引擎）、音频播放器、图片查看器、文本/代码/CSV 查看器、Word(docx) 纯文本查看、HTML/HTM/SVG 查看器、PDF 查看器、压缩包预览\n"
                 + "· 解压支持 7-Zip 引擎：7z、zip（自动识别 GBK 中文名）、rar、tar、tar.gz/tgz、gz\n"
+                + "· 勾选网络文件后点「⋮ → 下载」会转入后台下载前台服务：通知栏显示实时进度、可取消，切到其他应用或息屏也会继续下载大文件；完成通知可点回应用\n"
+                + "· 右上角「更多选项 → 权限设置」统一管理访问路径权限、通知权限（后台下载进度）与后台运行电池优化\n"
+                + "· 资源库右上角「应用缓存：关/开」开关控制是否显示 Android/data、应用商城与 cache 目录下的缓存图片/视频，默认隐藏避免图库杂乱\n"
                 + "· 加载本地大文件夹或网络目录时，顶栏路径旁与窗格标题旁会显示转圈加载指示";
     }
 
@@ -6491,41 +6573,50 @@ public class MainActivity extends Activity implements Pane.Host {
         });
     }
 
-    /** 勾选文件后右下角 ⋮ → 下载：批量保存到公共下载目录 */
+    /** 勾选文件后右下角 ⋮ → 下载：转入前台服务后台队列下载，通知栏显示进度 */
     private void downloadSelectedToPublic(final List<FileItem> files) {
         if (files == null || files.isEmpty()) return;
         final List<FileItem> list = new ArrayList<>(files);
-        final File dir = DownloadUtil.downloadDir(this);
-        final List<File> saved = new ArrayList<>();
-        runTask("正在下载 " + list.size() + " 个文件", true, "已下载到 Download/AG管理器", new Task() {
-            @Override
-            public String run(ZipUtil.Progress prog) {
-                for (int i = 0; i < list.size(); i++) {
-                    if (taskCancelled) return "已取消";
-                    final FileItem f = list.get(i);
-                    final int idx = i;
-                    final ZipUtil.Progress sub = new ZipUtil.Progress() {
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            pendingBgDownload = new ArrayList<>(list);
+            new AlertDialog.Builder(this)
+                    .setTitle("允许发送通知")
+                    .setMessage("后台下载大文件时会在通知栏显示实时进度、取消按钮和完成提示。\n\n允许「AG管理器」发送通知；即使不授权仍可后台下载，但通知栏不会显示进度。")
+                    .setPositiveButton("授权并开始下载", new DialogInterface.OnClickListener() {
                         @Override
-                        public void onProgress(String message, long done, long total) {
-                            prog.onProgress("[" + (idx + 1) + "/" + list.size() + "] " + message, done, total);
+                        public void onClick(DialogInterface d, int w) {
+                            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 4);
                         }
-                    };
-                    try {
-                        saved.add(downloadPublicFileOrThrow(f, sub));
-                    } catch (Throwable t) {
-                        if (taskCancelled) return "已取消";
-                        String m = t.getMessage();
-                        return "下载失败：" + f.name + "\n" + (m == null || m.isEmpty() ? t.getClass().getSimpleName() : m);
-                    }
-                }
-                return null;
-            }
-        }, new Runnable() {
-            @Override
-            public void run() {
-                showDownloadFinishedDialog(dir, saved);
-            }
-        });
+                    })
+                    .setNegativeButton("不授权，直接下载", new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface d, int w) {
+                            pendingBgDownload = null;
+                            startBackgroundDownload(list);
+                        }
+                    })
+                    .setOnCancelListener(new DialogInterface.OnCancelListener() {
+                        @Override
+                        public void onCancel(DialogInterface d) {
+                            pendingBgDownload = null;
+                        }
+                    })
+                    .show();
+            return;
+        }
+        startBackgroundDownload(list);
+    }
+
+    private void startBackgroundDownload(final List<FileItem> list) {
+        if (list == null || list.isEmpty()) return;
+        try {
+            DownloadService.enqueue(this, list);
+            Ui.toast(this, "已转入后台下载（" + list.size() + " 个文件），可在通知栏查看进度");
+        } catch (Throwable t) {
+            String m = t.getMessage();
+            Ui.toast(this, "无法启动后台下载" + (m == null || m.isEmpty() ? "" : "：" + m));
+        }
     }
 
     private void showDownloadFinishedDialog(File dir, List<File> saved) {

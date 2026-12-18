@@ -55,6 +55,9 @@ public class LibraryBrowser {
     private LinearLayout resultView;
     private TextView homeStats;
     private TextView scanAction;
+    private TextView cacheToggle;
+    /** 是否在资源库显示应用缓存内容（Android/data、应用商城缓存、cache 目录等），默认关闭 */
+    private boolean showAppCache = false;
     private TextView resultTitle;
     private TextView resultCount;
     private LinearLayout bigCard;
@@ -79,6 +82,12 @@ public class LibraryBrowser {
         this.host = host;
         cats = new List[CAT_COUNT];
         for (int i = 0; i < CAT_COUNT; i++) cats[i] = new ArrayList<FileItem>();
+        try {
+            showAppCache = act.getSharedPreferences("cx", android.content.Context.MODE_PRIVATE)
+                    .getBoolean("library_show_app_cache", false);
+        } catch (Throwable ignored) {
+            showAppCache = false;
+        }
         adapter = new LibraryAdapter();
         buildViews();
         updateHomeInfo();
@@ -146,6 +155,30 @@ public class LibraryBrowser {
             }
         });
         head.addView(scanAction);
+
+        cacheToggle = new TextView(act);
+        cacheToggle.setTextSize(11f);
+        cacheToggle.setTypeface(Typeface.DEFAULT_BOLD);
+        cacheToggle.setPadding(Ui.dp(act, 7), Ui.dp(act, 4), Ui.dp(act, 7), Ui.dp(act, 4));
+        cacheToggle.setClickable(true);
+        refreshCacheToggleStyle();
+        cacheToggle.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showAppCache = !showAppCache;
+                try {
+                    act.getSharedPreferences("cx", android.content.Context.MODE_PRIVATE)
+                            .edit().putBoolean("library_show_app_cache", showAppCache).apply();
+                } catch (Throwable ignored) {}
+                refreshCacheToggleStyle();
+                Ui.toast(act, showAppCache ? "已显示应用缓存内容，正在重新扫描…" : "已隐藏应用缓存内容，正在重新扫描…");
+                startScan();
+            }
+        });
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.leftMargin = Ui.dp(act, 4);
+        head.addView(cacheToggle, tlp);
         content.addView(head);
 
         homeStats = new TextView(act);
@@ -179,10 +212,18 @@ public class LibraryBrowser {
         note.setTextColor(Ui.COLOR_SUB);
         note.setLineSpacing(Ui.dp(act, 2), 1f);
         note.setPadding(Ui.dp(act, 2), Ui.dp(act, 14), Ui.dp(act, 2), 0);
-        note.setText("按文件扩展名自动归类，不显示文件夹。\n「新的文件」按修改时间列出最近文件；九宫格模式顶部显示汇总信息，单列表 / 双列表不显示。");
+        note.setText("按文件扩展名自动归类，不显示文件夹。\n「新的文件」按修改时间列出最近文件；九宫格模式顶部显示汇总信息，单列表 / 双列表不显示。\n右上角「应用缓存：关」默认隐藏 Android/data、Android/media、应用商店与 cache 目录中的缓存图片/视频，避免商城缓存图标等混进图库；需要时点一下切到「开」重新扫描。");
         content.addView(note);
 
         return page;
+    }
+
+    private void refreshCacheToggleStyle() {
+        if (cacheToggle == null) return;
+        cacheToggle.setText(showAppCache ? "应用缓存：开" : "应用缓存：关");
+        cacheToggle.setTextColor(showAppCache ? Ui.COLOR_PRIMARY : Ui.COLOR_SUB);
+        cacheToggle.setBackground(Ui.roundBg(showAppCache ? (Ui.dark ? 0xFF1B2A22 : 0xFFEAF6EE) : Ui.COLOR_BG,
+                showAppCache ? Ui.COLOR_PRIMARY : Ui.COLOR_DIVIDER, 0, act));
     }
 
     private LinearLayout.LayoutParams cardLp() {
@@ -528,6 +569,7 @@ public class LibraryBrowser {
                 final int[] found = {0};
                 final long[] lastPost = {0};
                 final boolean showHidden = Ui.showHiddenFiles;
+                final boolean includeAppCache = showAppCache;
                 for (File root : roots) {
                     if (token != scanToken) return;
                     if (root == null || !root.exists() || !root.isDirectory()) continue;
@@ -547,10 +589,11 @@ public class LibraryBrowser {
                             if (f == null) continue;
                             String fn = f.getName();
                             if (fn == null || fn.isEmpty()) continue;
-                            if (!showHidden && fn.startsWith(".")) continue;
-                            if ("lost+found".equalsIgnoreCase(fn) || ".thumbnails".equals(fn)) continue;
                             String abs = f.getAbsolutePath();
-                            if (abs.contains("/Android/data") || abs.contains("/Android/obb")) continue;
+                            if ("lost+found".equalsIgnoreCase(fn)) continue;
+                            boolean cachePath = isAppCachePath(abs);
+                            if (!showHidden && fn.startsWith(".") && !(includeAppCache && cachePath)) continue;
+                            if (!includeAppCache && cachePath) continue;
                             boolean isDir;
                             try {
                                 isDir = f.isDirectory();
@@ -619,6 +662,25 @@ public class LibraryBrowser {
                 });
             }
         });
+    }
+
+    /** 判断路径是否属于应用缓存 / 应用商店缓存（Android/data、Android/media、cache、appstore 等） */
+    private static boolean isAppCachePath(String abs) {
+        if (abs == null) return false;
+        String p = abs.replace('\\', '/').toLowerCase(Locale.ROOT);
+        if (p.contains("/android/data") || p.contains("/android/obb") || p.contains("/android/media")) return true;
+        String[] segs = p.split("/");
+        for (String seg : segs) {
+            if (seg.isEmpty()) continue;
+            if (seg.contains("cache") || seg.equals(".thumbnails") || seg.equals("thumbnails")
+                    || seg.contains("appstore") || seg.contains("appmarket") || seg.contains("app_store")
+                    || seg.contains("应用商店") || seg.contains("应用商城") || seg.contains("软件商店")
+                    || seg.contains("icon_cache") || seg.contains("image_cache")
+                    || seg.equals("glide") || seg.equals("okhttp")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private List<File> collectStorageRoots() {

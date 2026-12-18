@@ -60,7 +60,7 @@ chmod +x build.sh
 
 ## 下载
 
-- GitHub Releases 提供打包好的 APK：`AG管理器-v1.9.12.apk`。
+- GitHub Releases 提供打包好的 APK：[AGManager-v1.9.12.apk](https://github.com/sunang456/agmanager/releases/tag/v1.9.12)。
 - 仓库只保存源码与离线依赖，不包含正式签名私钥。
 
 ## 第三方组件

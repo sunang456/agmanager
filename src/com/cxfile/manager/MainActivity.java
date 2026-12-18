@@ -5173,8 +5173,12 @@ public class MainActivity extends Activity implements Pane.Host {
         return new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).format(new Date(t));
     }
 
+    /** 当前打开的「属性」直角面板覆盖层（同一时刻只允许一个） */
+    private View propsOverlay = null;
+
     private void showProperties(final FileItem it) {
         if (it == null) return;
+        closeProperties();
         List<String[]> rows = new ArrayList<>();
         rows.add(new String[]{"文件名", it.name == null ? "—" : it.name});
         rows.add(new String[]{"路径", propertyPath(it)});
@@ -5235,32 +5239,73 @@ public class MainActivity extends Activity implements Pane.Host {
 
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(Ui.dp(this, 20), Ui.dp(this, 4), Ui.dp(this, 20), Ui.dp(this, 8));
-        for (String[] row : rows) {
-            TextView label = new TextView(this);
-            label.setText(row[0]);
-            label.setTextSize(11f);
-            label.setTextColor(Ui.COLOR_SUB);
-            label.setPadding(Ui.dp(this, 1), Ui.dp(this, 7), Ui.dp(this, 1), Ui.dp(this, 1));
-            box.addView(label);
-            TextView value = new TextView(this);
-            value.setText(row[1]);
-            value.setTextSize(13f);
-            value.setTextColor(Ui.COLOR_TEXT);
-            value.setTextIsSelectable(true);
-            value.setLineSpacing(Ui.dp(this, 2), 1f);
-            value.setPadding(Ui.dp(this, 1), 0, Ui.dp(this, 1), Ui.dp(this, 2));
-            box.addView(value);
+        for (String[] row : rows) Ui.addPropertyRow(box, row[0], row[1], this);
+
+        final LinearLayout detailBox = new LinearLayout(this);
+        detailBox.setOrientation(LinearLayout.VERTICAL);
+        box.addView(detailBox);
+
+        final String lowName = it.name == null ? "" : it.name.toLowerCase(Locale.ROOT);
+        final boolean wantsDetail = !it.isDir && !it.isServerNode && !it.isShareNode
+                && (it.kind == FileItem.KIND_VIDEO || it.kind == FileItem.KIND_AUDIO
+                || it.kind == FileItem.KIND_IMAGE || it.kind == FileItem.KIND_APK
+                || it.kind == FileItem.KIND_TEXT || lowName.endsWith(".pdf"));
+
+        final TextView hint = new TextView(this);
+        hint.setText("正在解析格式与编码信息…");
+        hint.setTextSize(10.5f);
+        hint.setTextColor(Ui.COLOR_SUB);
+        hint.setPadding(Ui.dp(this, 1), Ui.dp(this, 9), Ui.dp(this, 1), Ui.dp(this, 2));
+        if (wantsDetail) detailBox.addView(hint);
+
+        final FrameLayout overlay = Ui.angularDialog(this, "属性", box, 0.92f, new Runnable() {
+            @Override
+            public void run() {
+                closeProperties();
+            }
+        });
+        propsOverlay = overlay;
+        addContentView(overlay, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        if (!wantsDetail) return;
+        MediaProbe.probeAsync(this, it, new MediaProbe.Callback() {
+            @Override
+            public void onResult(List<String[]> detail) {
+                if (propsOverlay != overlay) return;   // 面板已关闭或换了对象，丢弃结果
+                detailBox.removeAllViews();
+                if (detail == null || detail.isEmpty()) {
+                    TextView none = new TextView(MainActivity.this);
+                    none.setText("没有解析到更多格式信息（部分封装/远端文件系统解码器不支持）");
+                    none.setTextSize(10.5f);
+                    none.setTextColor(Ui.COLOR_SUB);
+                    none.setPadding(Ui.dp(MainActivity.this, 1), Ui.dp(MainActivity.this, 9), Ui.dp(MainActivity.this, 1), Ui.dp(MainActivity.this, 2));
+                    detailBox.addView(none);
+                    return;
+                }
+                Ui.addSectionTitle(detailBox, detailSectionName(it), MainActivity.this);
+                for (String[] row : detail) Ui.addPropertyRow(detailBox, row[0], row[1], MainActivity.this);
+            }
+        });
+    }
+
+    private String detailSectionName(FileItem it) {
+        switch (it.kind) {
+            case FileItem.KIND_VIDEO: return "视频 / 音频编码";
+            case FileItem.KIND_AUDIO: return "音频编码";
+            case FileItem.KIND_IMAGE: return "图像信息";
+            case FileItem.KIND_APK: return "安装包信息";
+            default: return it.name != null && it.name.toLowerCase(Locale.ROOT).endsWith(".pdf") ? "文档信息" : "文本信息";
         }
-        ScrollView sv = new ScrollView(this);
-        sv.addView(box);
-        AlertDialog dlg = new AlertDialog.Builder(this)
-                .setTitle("属性")
-                .setView(sv)
-                .setPositiveButton("关闭", null)
-                .create();
-        dlg.show();
-        setDialogWidth(dlg, 0.92f);
+    }
+
+    private void closeProperties() {
+        if (propsOverlay == null) return;
+        try {
+            ViewGroup parent = (ViewGroup) propsOverlay.getParent();
+            if (parent != null) parent.removeView(propsOverlay);
+        } catch (Throwable ignored) {
+        }
+        propsOverlay = null;
     }
 
     // ==================== 压缩 / 解压 ====================
@@ -7044,6 +7089,10 @@ public class MainActivity extends Activity implements Pane.Host {
 
     @Override
     public void onBackPressed() {
+        if (propsOverlay != null) {
+            closeProperties();
+            return;
+        }
         if (leftSubOpen) {
             hideLeftSub();
             return;

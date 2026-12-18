@@ -6,6 +6,7 @@ import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.SurfaceTexture;
 import android.media.AudioManager;
@@ -25,6 +26,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.SeekBar;
@@ -114,6 +116,8 @@ public class VideoPlayerActivity extends Activity implements TextureView.Surface
     private LinearLayout playlistList;
     private TextView playlistHeader;
     private TextView btnPlaylist;
+    /** 倍速 / 画面调节用的直角弹窗（替代系统圆角 AlertDialog） */
+    private FrameLayout menuOverlay;
 
     private final Runnable hideTask = new Runnable() {
         @Override
@@ -501,19 +505,14 @@ public class VideoPlayerActivity extends Activity implements TextureView.Surface
     private void showSpeedDialog() {
         final String[] labels = new String[SPEEDS.length];
         for (int i = 0; i < SPEEDS.length; i++) labels[i] = SPEEDS[i] + "x";
-        new AlertDialog.Builder(this)
-                .setTitle("播放倍速")
-                .setSingleChoiceItems(labels, speedIdx, new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        speedIdx = which;
-                        applySpeed();
-                        dialog.dismiss();
-                        showControls();
-                    }
-                })
-                .setNegativeButton("取消", null)
-                .show();
+        showSquaredMenu("播放倍速", labels, speedIdx, new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                speedIdx = which;
+                applySpeed();
+                showControls();
+            }
+        });
     }
 
     private void showCanvasDialog() {
@@ -522,32 +521,122 @@ public class VideoPlayerActivity extends Activity implements TextureView.Surface
                 "放大画面", "缩小画面", "旋转画面 90°",
                 fillMode ? "适应屏幕" : "铺满屏幕", "重置画面"
         };
-        new AlertDialog.Builder(this)
-                .setTitle("画面调节")
-                .setItems(opts, new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        if (which == 0) {
-                            toggleFullscreen();
-                            return;
-                        } else if (which == 1) {
-                            zoom = Math.min(4.0f, zoom * 1.25f);
-                        } else if (which == 2) {
-                            zoom = Math.max(0.5f, zoom / 1.25f);
-                        } else if (which == 3) {
-                            rotation = (rotation + 90) % 360;
-                        } else if (which == 4) {
-                            fillMode = !fillMode;
-                        } else {
-                            zoom = 1.0f;
-                            rotation = 0;
-                            fillMode = false;
-                        }
-                        updateVideoLayout();
-                        showControls();
-                    }
-                })
-                .show();
+        showSquaredMenu("画面调节", opts, -1, new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                if (which == 0) {
+                    toggleFullscreen();
+                    return;
+                } else if (which == 1) {
+                    zoom = Math.min(4.0f, zoom * 1.25f);
+                } else if (which == 2) {
+                    zoom = Math.max(0.5f, zoom / 1.25f);
+                } else if (which == 3) {
+                    rotation = (rotation + 90) % 360;
+                } else if (which == 4) {
+                    fillMode = !fillMode;
+                } else {
+                    zoom = 1.0f;
+                    rotation = 0;
+                    fillMode = false;
+                }
+                updateVideoLayout();
+                showControls();
+            }
+        });
+    }
+
+    /** 直角弹窗：方形面板 + 1dp 描边 + 方形条目，替代系统圆角 AlertDialog */
+    private void showSquaredMenu(String title, String[] items, int checked, final DialogInterface.OnClickListener pick) {
+        closeSquaredMenu();
+        menuOverlay = new FrameLayout(this);
+        menuOverlay.setBackgroundColor(0x88000000);
+        menuOverlay.setClickable(true);
+        menuOverlay.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                closeSquaredMenu();
+                showControls();
+            }
+        });
+
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackground(Ui.roundBg(0xFF141414, 0x59FFFFFF, 0, this));
+        panel.setClickable(true);
+        panel.setPadding(dp(10), dp(12), dp(10), dp(10));
+
+        LinearLayout headerRow = new LinearLayout(this);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView titleTv = new TextView(this);
+        titleTv.setText(title);
+        titleTv.setTextColor(0xFFFFFFFF);
+        titleTv.setTextSize(15f);
+        titleTv.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        headerRow.addView(titleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView closeTv = new TextView(this);
+        closeTv.setText("关闭");
+        closeTv.setTextColor(0xFF9FE8B8);
+        closeTv.setTextSize(13.5f);
+        closeTv.setGravity(Gravity.CENTER);
+        closeTv.setPadding(dp(12), dp(6), dp(12), dp(6));
+        closeTv.setBackground(Ui.roundBg(0x1FFFFFFF, 0x667DF0A4, 0, this));
+        closeTv.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                closeSquaredMenu();
+                showControls();
+            }
+        });
+        headerRow.addView(closeTv);
+        panel.addView(headerRow);
+
+        View line = new View(this);
+        line.setBackgroundColor(0x44FFFFFF);
+        LinearLayout.LayoutParams lineLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, Math.round(getResources().getDisplayMetrics().density * 0.5f)));
+        lineLp.topMargin = dp(8);
+        lineLp.bottomMargin = dp(6);
+        panel.addView(line, lineLp);
+
+        ScrollView sv = new ScrollView(this);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        for (int i = 0; i < items.length; i++) {
+            final int which = i;
+            boolean sel = i == checked;
+            TextView row = new TextView(this);
+            row.setText((sel ? "✓ " : "   ") + items[i]);
+            row.setTextColor(sel ? 0xFF7DF0A4 : 0xFFE8E8E8);
+            row.setTextSize(13.5f);
+            row.setSingleLine(true);
+            row.setEllipsize(TextUtils.TruncateAt.END);
+            row.setPadding(dp(8), dp(11), dp(8), dp(11));
+            row.setBackground(sel ? Ui.roundBg(0x2E7DF0A4, 0x997DF0A4, 0, this) : Ui.roundBg(0x00000000, 0x00000000, 0, this));
+            row.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    closeSquaredMenu();
+                    if (pick != null) pick.onClick(null, which);
+                }
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.bottomMargin = dp(2);
+            col.addView(row, lp);
+        }
+        sv.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        panel.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(dp(272), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        menuOverlay.addView(panel, panelLp);
+        root.addView(menuOverlay, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private void closeSquaredMenu() {
+        if (menuOverlay == null) return;
+        ViewGroup parent = (ViewGroup) menuOverlay.getParent();
+        if (parent != null) parent.removeView(menuOverlay);
+        menuOverlay = null;
     }
 
     /** 全屏：自动转横屏并把画面铺到整个屏幕；再次点击退出恢复竖屏 */
@@ -1280,9 +1369,10 @@ public class VideoPlayerActivity extends Activity implements TextureView.Surface
 
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setBackgroundColor(0xF51A1A1A);
+        // 直角面板：纯方形底 + 1dp 描边，没有任何圆角
+        panel.setBackground(Ui.roundBg(0xFF141414, 0x59FFFFFF, 0, this));
         panel.setClickable(true);
-        panel.setPadding(dp(8), dp(14), dp(8), dp(12));
+        panel.setPadding(dp(8), dp(12), dp(8), dp(10));
         LinearLayout headerRow = new LinearLayout(this);
         headerRow.setOrientation(LinearLayout.HORIZONTAL);
         headerRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -1295,7 +1385,9 @@ public class VideoPlayerActivity extends Activity implements TextureView.Surface
         closeTv.setText("关闭");
         closeTv.setTextColor(0xFF9FE8B8);
         closeTv.setTextSize(13.5f);
-        closeTv.setPadding(dp(10), dp(6), dp(4), dp(6));
+        closeTv.setGravity(Gravity.CENTER);
+        closeTv.setPadding(dp(12), dp(6), dp(12), dp(6));
+        closeTv.setBackground(Ui.roundBg(0x1FFFFFFF, 0x667DF0A4, 0, this));
         closeTv.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1319,7 +1411,7 @@ public class VideoPlayerActivity extends Activity implements TextureView.Surface
         sv.addView(playlistList, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         panel.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(dp(292), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END);
+        FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(dp(304), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END);
         playlistOverlay.addView(panel, panelLp);
         root.addView(playlistOverlay, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
@@ -1332,21 +1424,58 @@ public class VideoPlayerActivity extends Activity implements TextureView.Surface
 
     private void rebuildPlaylistRows() {
         if (playlistList == null) return;
+        ThumbLoader.init(this);
         playlistList.removeAllViews();
         for (int i = 0; i < playlistUrls.size(); i++) {
             final int idx = i;
-            TextView row = new TextView(this);
-            String name = i < playlistTitles.size() ? playlistTitles.get(i) : fileNameOf(playlistUrls.get(i));
+            final String itemUrl = playlistUrls.get(i);
+            String name = i < playlistTitles.size() ? playlistTitles.get(i) : fileNameOf(itemUrl);
             name = fileNameOf(name);
             boolean cur = i == curIndex;
-            row.setText((cur ? "▶ " : "   ") + (i + 1) + ". " + name);
-            row.setTextColor(cur ? 0xFF7DF0A4 : 0xFFE8E8E8);
-            row.setTextSize(13.5f);
-            row.setSingleLine(true);
-            row.setEllipsize(TextUtils.TruncateAt.END);
-            row.setPadding(dp(10), dp(11), dp(10), dp(11));
-            if (cur) row.setBackground(Ui.roundBg(0x33FFFFFF, 0x55FFFFFF, 7, this));
-            else row.setBackgroundColor(0x00000000);
+
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(6), dp(6), dp(6), dp(6));
+            row.setBackground(cur ? Ui.roundBg(0x2E7DF0A4, 0x997DF0A4, 0, this) : Ui.roundBg(0x00000000, 0x00000000, 0, this));
+
+            // 序号（当前项显示 ▶）
+            TextView no = new TextView(this);
+            no.setText(cur ? "▶" : String.valueOf(i + 1));
+            no.setTextColor(cur ? 0xFF7DF0A4 : 0xFF9A9A9A);
+            no.setTextSize(11.5f);
+            no.setGravity(Gravity.CENTER);
+            row.addView(no, new LinearLayout.LayoutParams(dp(20), ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            // 视频封面缩略图（直角，带 1dp 边框）
+            FrameLayout thumbBox = new FrameLayout(this);
+            thumbBox.setBackground(Ui.roundBg(0xFF0F0F0F, 0x4DFFFFFF, 0, this));
+            final ImageView thumb = new ImageView(this);
+            thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            thumb.setTag(itemUrl);
+            thumbBox.addView(thumb, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            final TextView ph = new TextView(this);
+            ph.setText("🎞");
+            ph.setTextSize(15f);
+            ph.setTextColor(0xFF777777);
+            ph.setGravity(Gravity.CENTER);
+            thumbBox.addView(ph, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            LinearLayout.LayoutParams thumbLp = new LinearLayout.LayoutParams(dp(76), dp(44));
+            thumbLp.rightMargin = dp(8);
+            row.addView(thumbBox, thumbLp);
+
+            // 文件名
+            TextView nameTv = new TextView(this);
+            nameTv.setText(name);
+            nameTv.setTextColor(cur ? 0xFF7DF0A4 : 0xFFE8E8E8);
+            nameTv.setTextSize(13.5f);
+            nameTv.setSingleLine(true);
+            nameTv.setEllipsize(TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams nameLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            row.addView(nameTv, nameLp);
+
+            loadPlaylistThumb(itemUrl, thumb, ph);
+
             row.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -1361,7 +1490,46 @@ public class VideoPlayerActivity extends Activity implements TextureView.Surface
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.bottomMargin = dp(3);
             playlistList.addView(row, lp);
+
+            // 直角分隔线
+            if (i < playlistUrls.size() - 1) {
+                View sep = new View(this);
+                sep.setBackgroundColor(0x1FFFFFFF);
+                LinearLayout.LayoutParams sepLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1) / 2));
+                sepLp.leftMargin = dp(6);
+                sepLp.rightMargin = dp(6);
+                playlistList.addView(sep, sepLp);
+            }
         }
+    }
+
+    /** 播放列表里加载某个视频的封面（本地文件 / SMB·网络代理地址都走同一套取帧） */
+    private void loadPlaylistThumb(final String itemUrl, final ImageView thumb, final TextView ph) {
+        final FileItem it = new FileItem();
+        it.path = itemUrl;
+        it.name = fileNameOf(itemUrl);
+        it.kind = FileItem.KIND_VIDEO;
+        it.isDir = false;
+        if (itemUrl != null && !itemUrl.startsWith("http")) {
+            File f = new File(itemUrl);
+            it.size = f.length();
+            it.mtime = f.lastModified();
+        }
+        Bitmap cached = ThumbLoader.cached(it);
+        if (cached != null) {
+            thumb.setImageBitmap(cached);
+            ph.setVisibility(View.GONE);
+            return;
+        }
+        ThumbLoader.request(it, new ThumbLoader.Callback() {
+            @Override
+            public void onThumb(String key, Bitmap bmp) {
+                if (bmp == null) return;
+                if (thumb.getTag() == null || !thumb.getTag().equals(itemUrl)) return;
+                thumb.setImageBitmap(bmp);
+                ph.setVisibility(View.GONE);
+            }
+        });
     }
 
     private void openPlaylist() {
@@ -1568,6 +1736,20 @@ public class VideoPlayerActivity extends Activity implements TextureView.Surface
             return true;
         }
         return super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (menuOverlay != null) {
+            closeSquaredMenu();
+            showControls();
+            return;
+        }
+        if (playlistVisible) {
+            hidePlaylist();
+            return;
+        }
+        super.onBackPressed();
     }
 
     @Override

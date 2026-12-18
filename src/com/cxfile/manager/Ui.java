@@ -1,5 +1,6 @@
 package com.cxfile.manager;
 
+import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
@@ -9,7 +10,10 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.PopupMenu;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -120,6 +124,8 @@ public class Ui {
     public static int COLOR_CARD_BG = 0xFFEAF8F0;      // 九宫格顶部文件夹信息卡
     public static int COLOR_CARD_BORDER = 0xFFB6E6CB;
     public static int COLOR_CARD_SOFT = 0xFFF6F8FA;     // 九宫格普通卡片底
+    public static int COLOR_PANEL_BG = 0xFFFFFFFF;       // 直角弹窗面板底色
+    public static int COLOR_PANEL_STROKE = 0xFFD5DBE1;   // 直角弹窗描边
 
     public static boolean dark = false;
 
@@ -193,6 +199,8 @@ public class Ui {
             COLOR_CARD_BG = lighten(p, 0.89f);
             COLOR_CARD_BORDER = lighten(p, 0.58f);
             COLOR_CARD_SOFT = 0xFFF6F8FA;
+            COLOR_PANEL_BG = 0xFFFFFFFF;
+            COLOR_PANEL_STROKE = 0xFFD5DBE1;
         } else {
             final int panel = 0xFF0E1116;
             COLOR_PRIMARY = lighten(p, 0.30f);
@@ -208,15 +216,17 @@ public class Ui {
             COLOR_HEADER_TEXT = 0xFFC4C9D0;
             COLOR_HEADER_ACTIVE_BG = mix(p, COLOR_BG, 0.66f);
             COLOR_HEADER_ACTIVE_TEXT = lighten(p, 0.72f);
-            COLOR_PANE_ACTIVE_BG = mix(p, COLOR_BG, 0.88f);
+            COLOR_PANE_ACTIVE_BG = 0xFF17191D;
             COLOR_BOTTOM_BG = 0xFF181A1D;
             COLOR_BOTTOM_TEXT = 0xFFDADCE0;
-            COLOR_SERVER_ROW_BG = mix(p, COLOR_BG, 0.85f);
+            COLOR_SERVER_ROW_BG = 0xFF1B1E22;
             COLOR_CHECK_BORDER = 0xFF8A8F98;
             COLOR_ON_BAR = 0xFFFFFFFF;
             COLOR_CARD_BG = mix(p, COLOR_BG, 0.80f);
             COLOR_CARD_BORDER = mix(p, COLOR_BG, 0.52f);
             COLOR_CARD_SOFT = 0xFF1A1C20;
+            COLOR_PANEL_BG = 0xFF15181C;
+            COLOR_PANEL_STROKE = 0x4DFFFFFF;
         }
     }
 
@@ -273,6 +283,132 @@ public class Ui {
             return d;
         }
         return roundBg(COLOR_CARD_SOFT, 0, 12, c);
+    }
+
+
+    /** 直角弹窗的方形「关闭」按钮（暗/浅色自适应，与播放器弹窗、面板风格统一） */
+    public static TextView squareButton(Context c, String label, View.OnClickListener l) {
+        TextView v = new TextView(c);
+        v.setText(label);
+        v.setTextSize(13f);
+        v.setGravity(Gravity.CENTER);
+        v.setPadding(dp(c, 12), dp(c, 6), dp(c, 12), dp(c, 6));
+        if (dark) {
+            v.setTextColor(0xFF9FE8B8);
+            v.setBackground(roundBg(0x1FFFFFFF, 0x667DF0A4, 0, c));
+        } else {
+            v.setTextColor(darken(COLOR_PRIMARY, 0.25f));
+            v.setBackground(roundBg(0xFFF3F5F7, COLOR_PANEL_STROKE, 0, c));
+        }
+        v.setOnClickListener(l);
+        return v;
+    }
+
+    /**
+     * 直角对话框（替代系统圆角 AlertDialog）：遮罩 + 直角面板 + 1dp 描边 + 方形标题栏（标题 + 关闭）。
+     * 返回覆盖层，由调用方 addContentView(overlay, MATCH_PARENT×MATCH_PARENT) 显示；
+     * 面板高度超过屏幕 72% 时内容区可滚动。
+     */
+    public static FrameLayout angularDialog(final Activity act, String title, View body, float widthRatio, final Runnable onDismiss) {
+        final FrameLayout overlay = new FrameLayout(act);
+        overlay.setBackgroundColor(dark ? 0x99000000 : 0x66000000);
+        overlay.setClickable(true);
+        overlay.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (onDismiss != null) onDismiss.run();
+            }
+        });
+
+        final LinearLayout panel = new LinearLayout(act);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackground(roundBg(COLOR_PANEL_BG, COLOR_PANEL_STROKE, 0, act));
+        panel.setClickable(true);
+        panel.setPadding(dp(act, 14), dp(act, 12), dp(act, 14), dp(act, 10));
+
+        LinearLayout headerRow = new LinearLayout(act);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView titleTv = new TextView(act);
+        titleTv.setText(title);
+        titleTv.setTextSize(15f);
+        titleTv.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        titleTv.setTextColor(dark ? 0xFFF1F3F5 : 0xFF1F2328);
+        headerRow.addView(titleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        headerRow.addView(squareButton(act, "关闭", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (onDismiss != null) onDismiss.run();
+            }
+        }));
+        panel.addView(headerRow);
+
+        View line = new View(act);
+        line.setBackgroundColor(dark ? 0x33FFFFFF : 0xFFE9ECEF);
+        LinearLayout.LayoutParams lineLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, Math.round(act.getResources().getDisplayMetrics().density * 0.5f)));
+        lineLp.topMargin = dp(act, 8);
+        lineLp.bottomMargin = dp(act, 6);
+        panel.addView(line, lineLp);
+
+        final ScrollView sv = new ScrollView(act);
+        sv.setVerticalScrollBarEnabled(true);
+        sv.addView(body, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        panel.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        int w = act.getResources().getDisplayMetrics().widthPixels;
+        int width = (int) (w * widthRatio);
+        if (width > dp(act, 420)) width = dp(act, 420);
+        overlay.addView(panel, new FrameLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+
+        // 内容过高时给滚动区封顶（屏幕 80%），避免面板顶出屏幕、下面的字段看不到
+        panel.getViewTreeObserver().addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
+            @Override
+            public void onGlobalLayout() {
+                try {
+                    int cap = (int) (act.getResources().getDisplayMetrics().heightPixels * 0.80f);
+                    int contentH = sv.getHeight();
+                    int chrome = panel.getHeight() - sv.getHeight();   // 标题栏 + 分隔线 + 内边距
+                    int max = cap - chrome;
+                    if (contentH > max && max > 0) {
+                        ViewGroup.LayoutParams lp = sv.getLayoutParams();
+                        lp.height = max;
+                        sv.setLayoutParams(lp);
+                    }
+                } catch (Throwable ignored) {
+                }
+                // 监听常驻：属性面板打开后异步补的编码信息会让内容再变高，需要重新封顶
+            }
+        });
+        return overlay;
+    }
+
+    /** 属性行：小号次要文字当字段名 + 主文字当值（直角、无圆角） */
+    public static void addPropertyRow(LinearLayout box, String label, String value, Context c) {
+        TextView l = new TextView(c);
+        l.setText(label);
+        l.setTextSize(10.5f);
+        l.setTextColor(COLOR_SUB);
+        l.setPadding(dp(c, 1), dp(c, 7), dp(c, 1), dp(c, 1));
+        box.addView(l);
+        TextView v = new TextView(c);
+        v.setText(value == null ? "—" : value);
+        v.setTextSize(12.5f);
+        v.setTextColor(COLOR_TEXT);
+        v.setTextIsSelectable(true);
+        v.setLineSpacing(dp(c, 2), 1f);
+        v.setPadding(dp(c, 1), 0, dp(c, 1), dp(c, 3));
+        box.addView(v);
+    }
+
+    /** 属性面板里的小节标题（媒体信息 / 文档信息等） */
+    public static void addSectionTitle(LinearLayout box, String title, Context c) {
+        TextView t = new TextView(c);
+        t.setText(title);
+        t.setTextSize(11f);
+        t.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        t.setTextColor(dark ? lighten(COLOR_PRIMARY, 0.45f) : darken(COLOR_PRIMARY, 0.12f));
+        t.setPadding(dp(c, 1), dp(c, 10), dp(c, 1), dp(c, 2));
+        box.addView(t);
     }
 
     public static int dp(Context c, float v) {

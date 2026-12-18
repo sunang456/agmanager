@@ -307,8 +307,8 @@ public class PaneAdapter extends BaseAdapter {
         boolean isSel = selected.contains(it.key());
         int bg;
         if (isSel) bg = Ui.COLOR_SELECT;
+        else if (grid) bg = Ui.COLOR_BG;   // 九宫格统一用背景色：网络节点/共享目录不再带主题色底块（否则深色下 emoji 下面是蓝色）
         else if (it.isServerNode || it.isShareNode) bg = Ui.COLOR_SERVER_ROW_BG;
-        else if (grid) bg = Ui.COLOR_BG;
         else bg = position % 2 == 0 ? Ui.COLOR_BG : Ui.COLOR_ROW_ALT;
         h.root.setBackgroundColor(bg);
 

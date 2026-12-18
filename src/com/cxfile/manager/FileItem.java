@@ -76,6 +76,23 @@ public class FileItem {
         }
     }
 
+    /** 文档类扩展名：纯文本/代码文本 + PDF + Office/WPS/EPUB 等 */
+    public static boolean isDocName(String name) {
+        if (name == null) return false;
+        String n = name.toLowerCase(Locale.ROOT);
+        int dot = n.lastIndexOf('.');
+        String ext = dot >= 0 ? n.substring(dot + 1) : "";
+        switch (ext) {
+            case "txt": case "log": case "md": case "json": case "xml": case "csv": case "ini": case "conf":
+            case "html": case "htm": case "pdf": case "doc": case "docx": case "xls": case "xlsx":
+            case "ppt": case "pptx": case "wps": case "rtf": case "odt": case "ods": case "odp":
+            case "epub":
+                return true;
+            default:
+                return false;
+        }
+    }
+
     public static boolean isArchiveName(String name) {
         String n = name.toLowerCase(Locale.ROOT);
         return n.endsWith(".zip") || n.endsWith(".rar") || n.endsWith(".7z")

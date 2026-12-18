@@ -117,6 +117,9 @@ public class MainActivity extends Activity implements Pane.Host {
     private EditText searchInput;
     private LinearLayout searchResultsBox;
     private String lastSearchQuery = "";
+    /** 搜索类型过滤：0 全部 / 1 图片 / 2 视频 / 3 音频 / 4 文档 / 5 压缩包 / 6 安装包 */
+    private int searchFilter = 0;
+    private static final String[] SEARCH_FILTER_LABELS = {"全部", "图片", "视频", "音频", "文档", "压缩包", "安装包"};
     /** 最近一次搜索的结果列表：搜索结果里打开图片/视频/音频时，用搜索结果里同类型条目作为查看器/播放器列表 */
     private List<FileItem> searchFoundRef = new ArrayList<>();
     /** 非空时 collectMediaList 改从该列表（搜索结果）收集媒体，而不是当前窗格里的同目录条目 */
@@ -4110,6 +4113,70 @@ public class MainActivity extends Activity implements Pane.Host {
         content.addView(input, ilp);
         searchInput = input;
 
+        addDrawerSection(content, "搜索范围（按文件类型过滤）");
+        final LinearLayout filterBox = new LinearLayout(this);
+        filterBox.setOrientation(LinearLayout.VERTICAL);
+        content.addView(filterBox, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        final TextView[] chips = new TextView[SEARCH_FILTER_LABELS.length];
+        final Runnable refreshFilter = new Runnable() {
+            @Override
+            public void run() {
+                for (int i = 0; i < chips.length; i++) {
+                    TextView c = chips[i];
+                    if (c == null) continue;
+                    boolean sel = i == searchFilter;
+                    c.setTextColor(sel ? Ui.COLOR_PRIMARY : Ui.COLOR_TEXT);
+                    c.setTypeface(sel ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+                    c.setBackground(Ui.roundBg(sel ? Ui.COLOR_SELECT : Ui.COLOR_BG,
+                            sel ? Ui.COLOR_PRIMARY : Ui.COLOR_DIVIDER, 0, MainActivity.this));
+                }
+            }
+        };
+        LinearLayout filterRow = null;
+        for (int i = 0; i < SEARCH_FILTER_LABELS.length; i++) {
+            if (i % 4 == 0) {
+                filterRow = new LinearLayout(this);
+                filterRow.setOrientation(LinearLayout.HORIZONTAL);
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rlp.topMargin = Ui.dp(this, 4);
+                filterBox.addView(filterRow, rlp);
+            }
+            final int idx = i;
+            TextView chip = new TextView(this);
+            chip.setText(SEARCH_FILTER_LABELS[i]);
+            chip.setTextSize(12f);
+            chip.setGravity(Gravity.CENTER);
+            chip.setSingleLine(true);
+            chip.setPadding(Ui.dp(this, 2), Ui.dp(this, 8), Ui.dp(this, 2), Ui.dp(this, 8));
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            clp.setMargins(Ui.dp(this, 2), 0, Ui.dp(this, 2), 0);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    searchFilter = idx;
+                    refreshFilter.run();
+                    // 输入框已有关键词时，切类型立即按新类型重搜（避免结果区还停留旧类型 / 旧关键词的结果）
+                    String kw = input.getText() == null ? "" : input.getText().toString().trim();
+                    if (!kw.isEmpty()) {
+                        lastSearchQuery = kw;
+                        doSearch(kw);
+                    }
+                }
+            });
+            filterRow.addView(chip, clp);
+            chips[i] = chip;
+            if (i == SEARCH_FILTER_LABELS.length - 1 && (i % 4) != 3) {
+                // 末行不足 4 个：补占位保持与上一行等宽
+                for (int k = (i % 4) + 1; k < 4; k++) {
+                    View gap = new View(this);
+                    LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(0, 1, 1f);
+                    glp.setMargins(Ui.dp(this, 2), 0, Ui.dp(this, 2), 0);
+                    filterRow.addView(gap, glp);
+                }
+            }
+        }
+        refreshFilter.run();
+
         addPanelButton(content, "开始搜索", true, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -4154,7 +4221,9 @@ public class MainActivity extends Activity implements Pane.Host {
         final LinearLayout results = searchResultsBox;
         if (results == null || loc == null) return;
         results.removeAllViews();
-        results.addView(subNote("正在搜索 \"" + kw + "\" …"));
+        final int filter = searchFilter;
+        final String filterLabel = SEARCH_FILTER_LABELS[(filter >= 0 && filter < SEARCH_FILTER_LABELS.length) ? filter : 0];
+        results.addView(subNote("正在搜索 \"" + kw + "\"" + (filter == 0 ? "" : "（仅「" + filterLabel + "」）") + " …"));
 
         final String lower = kw.toLowerCase(Locale.ROOT);
         bg.execute(new Runnable() {
@@ -4164,13 +4233,13 @@ public class MainActivity extends Activity implements Pane.Host {
                 String err = null;
                 try {
                     if (loc.type == Location.LOCAL) {
-                        searchLocal(new File(loc.path), lower, found, 0);
+                        searchLocal(new File(loc.path), lower, filter, found, 0);
                     } else if (loc.type == Location.SMB_SHARE && loc.netProto > 0) {
                         NetManager.Server s = NetManager.find(loc.serverId);
-                        if (s != null) searchNet(s, loc.path, lower, found, 0);
+                        if (s != null) searchNet(s, loc.path, lower, filter, found, 0);
                     } else if (loc.type == Location.SMB_SHARE) {
                         SmbManager.Server s = SmbManager.find(loc.serverId);
-                        if (s != null) searchSmb(s, loc.share, loc.path, lower, found, 0);
+                        if (s != null) searchSmb(s, loc.share, loc.path, lower, filter, found, 0);
                     } else {
                         err = "请进入具体文件夹后再搜索";
                     }
@@ -4190,11 +4259,13 @@ public class MainActivity extends Activity implements Pane.Host {
                             return;
                         }
                         if (found.isEmpty()) {
-                            results.addView(subNote("没有找到匹配项"));
+                            results.addView(subNote(filter == 0 ? "没有找到匹配项"
+                                    : "没有找到「" + filterLabel + "」类型的匹配项，可切到「全部」再试"));
                             return;
                         }
                         searchFoundRef = new ArrayList<>(found);
-                        results.addView(subNote("找到 " + found.size() + " 项（最多 300 项）· 点击直接打开，长按定位到所在目录"));
+                        String scopeTip = filter == 0 ? "" : "仅「" + filterLabel + "」· ";
+                        results.addView(subNote("找到 " + found.size() + " 项（" + scopeTip + "最多 300 项）· 点击直接打开，长按定位到所在目录"));
                         for (int i = 0; i < found.size(); i++) {
                             results.addView(buildSearchResultRow(found.get(i)));
                         }
@@ -4363,7 +4434,26 @@ public class MainActivity extends Activity implements Pane.Host {
         }
     }
 
-    private void searchLocal(File dir, String lower, List<FileItem> out, int depth) {
+    /** 搜索类型过滤：文件夹只在「全部」里出现；类型按扩展名判定（与资源库分类一致） */
+    private static boolean searchKindMatches(FileItem f, int filter) {
+        if (filter == 0) return true;
+        if (f == null || f.isDir || f.isServerNode || f.isShareNode) return false;
+        String name = f.name == null ? "" : f.name;
+        switch (filter) {
+            case 1: return f.kind == FileItem.KIND_IMAGE || Pane.isImageName(name);
+            case 2: return f.kind == FileItem.KIND_VIDEO || isSmbVideoName(name);
+            case 3: return f.kind == FileItem.KIND_AUDIO || isAudioName(name);
+            case 4: return FileItem.isDocName(name);
+            case 5: return f.kind == FileItem.KIND_ARCHIVE || FileItem.isArchiveName(name);
+            case 6: {
+                String n = name.toLowerCase(Locale.ROOT);
+                return f.kind == FileItem.KIND_APK || n.endsWith(".apk") || n.endsWith(".apks") || n.endsWith(".xapk");
+            }
+            default: return true;
+        }
+    }
+
+    private void searchLocal(File dir, String lower, int filter, List<FileItem> out, int depth) {
         if (depth > 12 || out.size() >= 300) return;
         File[] arr = dir.listFiles();
         if (arr == null) return;
@@ -4371,30 +4461,33 @@ public class MainActivity extends Activity implements Pane.Host {
             if (out.size() >= 300) return;
             boolean hidden = f.getName().startsWith(".");
             if (hidden && !Ui.showHiddenFiles) continue;
-            if (f.getName().toLowerCase(Locale.ROOT).contains(lower)) out.add(FileItem.local(f));
-            if (f.isDirectory()) searchLocal(f, lower, out, depth + 1);
+            if (f.getName().toLowerCase(Locale.ROOT).contains(lower)) {
+                FileItem it = FileItem.local(f);
+                if (searchKindMatches(it, filter)) out.add(it);
+            }
+            if (f.isDirectory()) searchLocal(f, lower, filter, out, depth + 1);
         }
     }
 
-    private void searchSmb(SmbManager.Server s, String share, String rel, String lower, List<FileItem> out, int depth) throws Exception {
+    private void searchSmb(SmbManager.Server s, String share, String rel, String lower, int filter, List<FileItem> out, int depth) throws Exception {
         if (depth > 4 || out.size() >= 300) return;
         List<FileItem> children = SmbManager.list(s, share, rel);
         for (FileItem f : children) {
             if (out.size() >= 300) return;
             if (!Ui.showHiddenFiles && f.name != null && f.name.startsWith(".")) continue;
-            if (f.name.toLowerCase(Locale.ROOT).contains(lower)) out.add(f);
-            if (f.isDir) searchSmb(s, share, f.path, lower, out, depth + 1);
+            if (f.name.toLowerCase(Locale.ROOT).contains(lower) && searchKindMatches(f, filter)) out.add(f);
+            if (f.isDir) searchSmb(s, share, f.path, lower, filter, out, depth + 1);
         }
     }
 
-    private void searchNet(NetManager.Server s, String rel, String lower, List<FileItem> out, int depth) throws Exception {
+    private void searchNet(NetManager.Server s, String rel, String lower, int filter, List<FileItem> out, int depth) throws Exception {
         if (depth > 5 || out.size() >= 300) return;
         List<FileItem> children = NetManager.list(s, rel);
         for (FileItem f : children) {
             if (out.size() >= 300) return;
             if (!Ui.showHiddenFiles && f.name != null && f.name.startsWith(".")) continue;
-            if (f.name.toLowerCase(Locale.ROOT).contains(lower)) out.add(f);
-            if (f.isDir) searchNet(s, f.path, lower, out, depth + 1);
+            if (f.name.toLowerCase(Locale.ROOT).contains(lower) && searchKindMatches(f, filter)) out.add(f);
+            if (f.isDir) searchNet(s, f.path, lower, filter, out, depth + 1);
         }
     }
 

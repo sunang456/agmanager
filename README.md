@@ -1,5 +1,9 @@
 # AG管理器（Android 文件管理器）
 
+<p align="center">
+  <img src="assets/icon.png" alt="AG管理器应用图标" width="128" height="128">
+</p>
+
 > **v1.9.13** · 包名 `com.cxfile.manager` · minSdk 26 / targetSdk 34
 >
 > 一款纯 Java、无 AndroidX 依赖的安卓文件管理器：默认九宫格开屏，支持单列表 / 双列表 / 九宫格，内置压缩包预览与解压、SMB / FTP / FTPS / WebDAV、Shizuku 受限目录访问、回收站、批量改名与属性查看。

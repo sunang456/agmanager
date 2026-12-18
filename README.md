@@ -1,7 +1,7 @@
 # AG管理器（Android 文件管理器）
 
 <p align="center">
-  <img src="assets/icon.png" alt="AG管理器应用图标" width="128" height="128">
+  <img src="assets/icon.png" alt="AG管理器应用图标" width="240" height="240">
 </p>
 
 > **v1.9.13** · 包名 `com.cxfile.manager` · minSdk 26 / targetSdk 34

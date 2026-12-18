@@ -1,0 +1,117 @@
+package com.cxfile.manager;
+
+import java.util.Locale;
+
+/** 列表中的一个条目（本地或 SMB 均可） */
+public class FileItem {
+    public static final int KIND_FOLDER = 0;
+    public static final int KIND_ARCHIVE = 1;
+    public static final int KIND_IMAGE = 2;
+    public static final int KIND_VIDEO = 3;
+    public static final int KIND_AUDIO = 4;
+    public static final int KIND_APK = 5;
+    public static final int KIND_TEXT = 6;
+    public static final int KIND_OTHER = 7;
+
+    public String name;
+    public boolean isDir;
+    public long size;
+    public long mtime;
+    public int kind;
+    /** 本地：绝对路径；SMB：smb://host/share/path 形式（已编码） */
+    public String path;
+    public boolean isSmb;
+    /** NetManager.PROTO_*；0 表示本地或 SMB */
+    public int netProto;
+    public String serverId;
+    public String share;
+    /** 虚拟节点标记 */
+    public boolean isServerNode;
+    public boolean isShareNode;
+    /** 非空表示当前条目位于压缩包内：本地压缩包绝对路径 + 包内相对路径 */
+    public String archiveSource;
+    public String archiveEntry;
+
+    public FileItem() {
+    }
+
+    public static FileItem local(java.io.File f) {
+        FileItem it = new FileItem();
+        it.name = f.getName();
+        it.path = f.getAbsolutePath();
+        it.isDir = f.isDirectory();
+        it.size = it.isDir ? 0 : f.length();
+        it.mtime = f.lastModified();
+        it.kind = it.isDir ? KIND_FOLDER : kindForName(it.name);
+        return it;
+    }
+
+    /** 是否是网络位置（SMB 或 FTP / FTPS / WebDAV） */
+    public boolean isNet() {
+        return isSmb || netProto > 0;
+    }
+
+    public static int kindForName(String name) {
+        String n = name.toLowerCase(Locale.ROOT);
+        int dot = n.lastIndexOf('.');
+        String ext = dot >= 0 ? n.substring(dot + 1) : "";
+        switch (ext) {
+            case "zip": case "rar": case "7z": case "tar": case "gz": case "tgz":
+            case "bz2": case "xz": case "iso": case "jar":
+                return KIND_ARCHIVE;
+            case "jpg": case "jpeg": case "png": case "gif": case "webp": case "bmp":
+            case "heic": case "heif": case "tif": case "tiff":
+                return KIND_IMAGE;
+            case "mp4": case "mkv": case "avi": case "mov": case "wmv": case "flv":
+            case "ts": case "m4v": case "3gp": case "rmvb": case "rm": case "webm": case "mpg": case "mpeg":
+                return KIND_VIDEO;
+            case "mp3": case "flac": case "wav": case "aac": case "ogg": case "m4a": case "wma": case "ape":
+                return KIND_AUDIO;
+            case "apk": case "apks": case "xapk":
+                return KIND_APK;
+            case "txt": case "log": case "md": case "json": case "xml": case "csv": case "ini": case "conf": case "html": case "htm":
+                return KIND_TEXT;
+            default:
+                return KIND_OTHER;
+        }
+    }
+
+    public static boolean isArchiveName(String name) {
+        String n = name.toLowerCase(Locale.ROOT);
+        return n.endsWith(".zip") || n.endsWith(".rar") || n.endsWith(".7z")
+                || n.endsWith(".tar") || n.endsWith(".tar.gz") || n.endsWith(".tgz")
+                || n.endsWith(".gz") || n.endsWith(".bz2") || n.endsWith(".xz");
+    }
+
+    public static boolean isSupportedArchive(String name) {
+        String n = name.toLowerCase(Locale.ROOT);
+        return n.endsWith(".zip") || n.endsWith(".rar") || n.endsWith(".7z") || n.endsWith(".tar")
+                || n.endsWith(".tar.gz") || n.endsWith(".tgz") || n.endsWith(".gz");
+    }
+
+    public String emoji() {
+        if (isDir || isServerNode || isShareNode) return "📁";
+        switch (kind) {
+            case KIND_ARCHIVE: return "📦";
+            case KIND_IMAGE: return "🖼️";
+            case KIND_VIDEO: return "🎬";
+            case KIND_AUDIO: return "🎵";
+            case KIND_APK: return "📱";
+            case KIND_TEXT: return "📄";
+            default: return "📄";
+        }
+    }
+
+    /** 用于选择集合的唯一键 */
+    public String key() {
+        if (isServerNode) return "srv:" + (netProto > 0 ? ("net" + netProto + ":") : "smb:") + serverId;
+        if (isShareNode) return "share:" + share;
+        if (netProto > 0) return "net" + netProto + ":" + serverId + ":" + share + ":" + path;
+        return (isSmb ? "smb:" + serverId + ":" + share + ":" : "") + path;
+    }
+
+    public boolean hasThumbnail() {
+        if (isDir || isServerNode || isShareNode) return false;
+        return kind == KIND_IMAGE || kind == KIND_VIDEO;
+    }
+}

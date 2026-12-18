@@ -1,0 +1,19 @@
+# 构建产物与中间文件
+build/
+*.apk
+*.apk.idsig
+*.dex
+*.class
+*.log
+
+# 签名密钥与本地配置
+*.keystore
+*.jks
+keystore.properties
+local.properties
+
+# 编辑器与系统文件
+.idea/
+.gradle/
+.DS_Store
+Thumbs.db

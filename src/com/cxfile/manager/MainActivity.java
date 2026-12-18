@@ -1,0 +1,6713 @@
+package com.cxfile.manager;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.Dialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.DialogInterface;
+import android.content.Intent;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextWatcher;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
+import android.widget.AdapterView;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
+import android.os.SystemClock;
+import android.content.res.ColorStateList;
+import android.widget.ListView;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.NetworkInterface;
+import java.net.Socket;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Enumeration;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+
+import jcifs.smb.SmbFile;
+import rikka.shizuku.Shizuku;
+
+public class MainActivity extends Activity implements Pane.Host {
+
+    public final Handler ui = new Handler(Looper.getMainLooper());
+    public final ExecutorService bg = Executors.newCachedThreadPool();
+
+    private LinearLayout rootView;
+    private FrameLayout libraryBox;
+    private LibraryBrowser library;
+    private boolean libraryOpen = false;
+    private FrameLayout drawerHost;
+    private FrameLayout drawerOverlay;
+    private LinearLayout drawerPanel;
+    private LinearLayout morePanel;
+    /** 二级菜单面板：分别从左侧 / 右侧再次滑出，覆盖在一级面板之上 */
+    private LinearLayout leftSubPanel;
+    private LinearLayout rightSubPanel;
+    private boolean drawerOpen = false;
+    private boolean moreOpen = false;
+    private boolean leftSubOpen = false;
+    private boolean rightSubOpen = false;
+    private String leftSubKind = "";
+    private String rightSubKind = "";
+    private static final String SUB_PERM = "perm";
+    private static final String SUB_SORT = "sort";
+    private static final String SUB_NETWORK = "network";
+    private static final String SUB_NET_FORM = "net_form";
+    private static final String SUB_SMB_FORM = "smb_form";
+    private static final String SUB_NET_MANAGE = "net_manage";
+    private static final String SUB_SCAN = "scan";
+    private static final String SUB_THEME = "theme";
+    private static final String SUB_ABOUT = "about";
+    private static final String SUB_SEARCH = "search";
+    private static final String SUB_BOOKMARK = "bookmark";
+    private static final String SUB_JUMP = "jump";
+    private static final String SUB_TRASH = "trash";
+    /** 访问权限二级页的滚动位置（执行 Root 命令刷新页面时保持不跳回顶部） */
+    private int permScrollY = 0;
+    private int rightPermScrollY = 0;
+    /** 搜索二级页的输入框与结果容器 */
+    private EditText searchInput;
+    private LinearLayout searchResultsBox;
+    private String lastSearchQuery = "";
+    /** 内置 Root 终端：上次执行的命令与输出 */
+    private String rootTermCmd = "";
+    private String rootTermOut = "";
+    private boolean rootTermRunning = false;
+    private LinearLayout panesBox;
+    private View divider;
+    private LinearLayout bottomBar;
+    private LinearLayout bottomButtons;
+    private TextView topPath;
+    private ProgressBar topLoading;
+    private ToolbarIconView btnSwapPane;
+    private ToolbarIconView btnTopMore;
+    private ToolbarIconView btnTopSearch;
+    private TextView paneTipView;
+    private Runnable paneTipHide;
+    private Pane left, right, active;
+    private boolean landscape;
+    public static final int MODE_DUAL = 0;
+    public static final int MODE_SINGLE = 1;
+    public static final int MODE_GRID = 2;
+    private int viewMode = MODE_DUAL;
+    /** 开屏默认显示模式（默认九宫格），可在右上角「更多选项」中修改 */
+    private int defaultViewMode = MODE_GRID;
+
+    private TextView topRefreshLabel, bottomRefreshLabel;
+    private ProgressBar topRefreshSpin, bottomRefreshSpin;
+    private boolean refreshing = false;
+    private int refreshPending = 0;
+    private long refreshStartAt = 0;
+
+    private List<FileItem> clipboard;
+    private boolean clipCut;
+    private boolean permDialogShown = false;
+    private File taskResultFile;
+    private String lastSearchDir = "";
+    /** 当前任务是否被用户点了「取消」 */
+    public volatile boolean taskCancelled = false;
+
+    /** Shizuku 授权请求码与回调 */
+    private static final int SHIZUKU_PERMISSION_REQUEST_CODE = 0x5348;
+    private boolean shizukuListenersRegistered = false;
+    private final Shizuku.OnRequestPermissionResultListener shizukuPermissionListener =
+            new Shizuku.OnRequestPermissionResultListener() {
+                @Override
+                public void onRequestPermissionResult(int requestCode, int grantResult) {
+                    if (requestCode != SHIZUKU_PERMISSION_REQUEST_CODE) return;
+                    ui.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            Ui.toast(MainActivity.this, shizukuGranted() ? "Shizuku 已授权" : "Shizuku 授权未通过");
+                            refreshPermissionPageAfterResume();
+                        }
+                    });
+                }
+            };
+    private final Shizuku.OnBinderReceivedListener shizukuBinderListener =
+            new Shizuku.OnBinderReceivedListener() {
+                @Override
+                public void onBinderReceived() {
+                    ui.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            refreshPermissionPageAfterResume();
+                        }
+                    });
+                }
+            };
+    private final Shizuku.OnBinderDeadListener shizukuBinderDeadListener =
+            new Shizuku.OnBinderDeadListener() {
+                @Override
+                public void onBinderDead() {
+                    ui.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            refreshPermissionPageAfterResume();
+                        }
+                    });
+                }
+            };
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        Ui.applyTheme(this);
+        Ui.loadPrefs(this);
+        setTheme(Ui.dark ? android.R.style.Theme_Material_NoActionBar : android.R.style.Theme_Material_Light_NoActionBar);
+        super.onCreate(savedInstanceState);
+        registerShizukuListeners();
+        ThumbLoader.init(this);
+        AppIconLoader.init(this);
+        SmbManager.load(this);
+        NetManager.load(this);
+        // 开屏固定按「开屏默认显示」设置打开，默认九宫格模式
+        defaultViewMode = Ui.loadDefaultViewMode(this, MODE_GRID);
+        viewMode = defaultViewMode;
+        if (viewMode < MODE_DUAL || viewMode > MODE_GRID) {
+            viewMode = MODE_GRID;
+            defaultViewMode = MODE_GRID;
+        }
+        buildUi();
+
+        String base = Environment.getExternalStorageDirectory().getAbsolutePath();
+        if (base == null || base.isEmpty()) base = "/";
+        left = new Pane(this, true);
+        right = new Pane(this, false);
+        active = left;
+        arrangePanes();
+        String dl = base + "/Download";
+        Location startup = BookmarkStore.loadStartup(this);
+        if (startup == null || !isStartupLocationUsable(startup)) {
+            startup = Location.local(base);
+        }
+        left.setLocation(startup);
+        right.setLocation(Location.local(new File(dl).isDirectory() ? dl : base));
+        left.setActive(true);
+        right.setActive(false);
+        refreshBottomBar();
+
+        ensurePermissions();
+        bg.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    TrashBin.purgeExpired(getApplicationContext());
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    private boolean resumedOnce = false;
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()) {
+            if (permDialogShown) {
+                permDialogShown = false;
+                if (left != null) left.load();
+                if (right != null) right.load();
+            }
+        }
+        // 从文件查看器 / 其他应用返回时静默刷新双窗格：内容没变就完全不碰列表（保持原位置零闪动），
+        // 有新文件（例如刚解压出来的）时才换数据并立刻恢复到原滚动位置
+        if (resumedOnce && left != null && right != null) {
+            left.loadAutoRefresh();
+            right.loadAutoRefresh();
+        }
+        resumedOnce = true;
+        refreshPermissionPageAfterResume();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        boolean any = false;
+        for (int r : grantResults) if (r == PackageManager.PERMISSION_GRANTED) any = true;
+        if (requestCode == 2 || requestCode == 3) {
+            Ui.toast(this, any ? "权限已授权" : "权限未授权，可稍后在此重新申请");
+        }
+        refreshPermissionPageAfterResume();
+    }
+
+    /** 从系统设置/授权页返回后，刷新当前打开的权限二级页或文件位置一级页 */
+    private void refreshPermissionPageAfterResume() {
+        if (leftSubOpen && SUB_PERM.equals(leftSubKind)) {
+            fillPermissionPanel(leftSubPanel, true);
+        } else if (rightSubOpen && SUB_PERM.equals(rightSubKind)) {
+            fillPermissionPanel(rightSubPanel, false);
+        } else if (leftSubOpen && SUB_TRASH.equals(leftSubKind)) {
+            fillTrashPanel(leftSubPanel);
+        } else if (drawerOpen) {
+            populateDrawer();
+        }
+    }
+
+    private void ensurePermissions() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            if (!Environment.isExternalStorageManager() && !permDialogShown) {
+                permDialogShown = true;
+                new AlertDialog.Builder(this)
+                        .setTitle("需要文件访问权限")
+                        .setMessage("为了读取手机存储里的文件，请在接下来的系统页面里开启「允许访问所有文件」（所有文件访问权限）。")
+                        .setPositiveButton("去开启", new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface d, int w) {
+                                try {
+                                    startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                            Uri.parse("package:" + getPackageName())));
+                                } catch (Throwable t) {
+                                    try {
+                                        startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                                    } catch (Throwable ignored) {
+                                    }
+                                }
+                            }
+                        })
+                        .setNegativeButton("稍后", null)
+                        .show();
+            }
+        } else if (checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{android.Manifest.permission.READ_EXTERNAL_STORAGE, android.Manifest.permission.WRITE_EXTERNAL_STORAGE}, 1);
+        }
+    }
+
+    // ==================== UI 构建 ====================
+
+    private void buildUi() {
+        rootView = new LinearLayout(this);
+        rootView.setOrientation(LinearLayout.VERTICAL);
+        rootView.setBackgroundColor(Ui.COLOR_BG);
+
+        // —— 顶部工具条
+        LinearLayout topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setBackgroundColor(Ui.COLOR_BAR_BG);
+        rootView.addView(topBar, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(this, 42)));
+
+        ToolbarIconView btnLoc = new ToolbarIconView(this);
+        btnLoc.setIcon(ToolbarIconView.ICON_MENU);
+        btnLoc.setContentDescription("文件位置");
+        btnLoc.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showDrawer();
+            }
+        });
+        topBar.addView(btnLoc, new LinearLayout.LayoutParams(Ui.dp(this, 44), Ui.dp(this, 42)));
+
+        topPath = new TextView(this);
+        topPath.setTextSize(12);
+        topPath.setTextColor(Ui.COLOR_ON_BAR);
+        topPath.setSingleLine(true);
+        topPath.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        topPath.setPadding(Ui.dp(this, 4), 0, Ui.dp(this, 4), 0);
+        LinearLayout.LayoutParams tpl = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        topBar.addView(topPath, tpl);
+        topPath.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (libraryOpen) return;
+                if (active != null) onHeaderClicked(active);
+            }
+        });
+
+        // 顶栏路径文字旁的加载转圈：当前窗格进入文件夹 / 网络目录加载时显示
+        topLoading = new ProgressBar(this, null, android.R.attr.progressBarStyleSmall);
+        topLoading.setIndeterminate(true);
+        try {
+            topLoading.setIndeterminateTintList(ColorStateList.valueOf(Ui.COLOR_ON_BAR));
+        } catch (Throwable ignored) {
+        }
+        topLoading.setVisibility(View.GONE);
+        LinearLayout.LayoutParams tllp = new LinearLayout.LayoutParams(Ui.dp(this, 18), Ui.dp(this, 18));
+        tllp.rightMargin = Ui.dp(this, 3);
+        topBar.addView(topLoading, tllp);
+
+        btnSwapPane = new ToolbarIconView(this);
+        btnSwapPane.setIcon(ToolbarIconView.ICON_SWAP);
+        btnSwapPane.setContentDescription("切换窗格");
+        btnSwapPane.setVisibility(viewMode != MODE_DUAL ? View.VISIBLE : View.GONE);
+        btnSwapPane.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (viewMode == MODE_DUAL) return;
+                switchActivePane();
+                showPaneTip("已切换到" + (active == left ? "左窗格" : "右窗格"));
+            }
+        });
+        topBar.addView(btnSwapPane, new LinearLayout.LayoutParams(Ui.dp(this, 42), Ui.dp(this, 42)));
+
+        btnTopSearch = new ToolbarIconView(this);
+        btnTopSearch.setIcon(ToolbarIconView.ICON_SEARCH);
+        btnTopSearch.setContentDescription("搜索");
+        btnTopSearch.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                searchDialog();
+            }
+        });
+        topBar.addView(btnTopSearch, new LinearLayout.LayoutParams(Ui.dp(this, 40), Ui.dp(this, 42)));
+
+        btnTopMore = new ToolbarIconView(this);
+        btnTopMore.setIcon(ToolbarIconView.ICON_MORE);
+        btnTopMore.setContentDescription("更多选项");
+        btnTopMore.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showMorePanel();
+            }
+        });
+        topBar.addView(btnTopMore, new LinearLayout.LayoutParams(Ui.dp(this, 44), Ui.dp(this, 42)));
+
+        // —— 中间双窗格容器
+        panesBox = new LinearLayout(this);
+        panesBox.setOrientation(LinearLayout.HORIZONTAL);
+        rootView.addView(panesBox, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // —— 资源库容器（从左侧「文件位置」进入；隐藏窗格与底部文件操作栏）
+        libraryBox = new FrameLayout(this);
+        libraryBox.setBackgroundColor(Ui.COLOR_BG);
+        libraryBox.setVisibility(View.GONE);
+        rootView.addView(libraryBox, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // —— 底部操作栏
+        bottomBar = new LinearLayout(this);
+        bottomBar.setOrientation(LinearLayout.VERTICAL);
+        bottomBar.setBackgroundColor(Ui.COLOR_BOTTOM_BG);
+        View line = new View(this);
+        line.setBackgroundColor(Ui.COLOR_DIVIDER);
+        bottomBar.addView(line, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(this, 1)));
+
+        HorizontalScrollView hsv = new HorizontalScrollView(this);
+        hsv.setHorizontalScrollBarEnabled(false);
+        hsv.setFillViewport(true);
+        bottomButtons = new LinearLayout(this);
+        bottomButtons.setOrientation(LinearLayout.HORIZONTAL);
+        bottomButtons.setGravity(Gravity.CENTER_VERTICAL);
+        bottomButtons.setPadding(Ui.dp(this, 4), 0, Ui.dp(this, 4), 0);
+        hsv.addView(bottomButtons, new HorizontalScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 46)));
+        bottomBar.addView(hsv, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(this, 46)));
+        rootView.addView(bottomBar, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        drawerHost = new FrameLayout(this);
+        drawerHost.setBackgroundColor(Ui.COLOR_BG);
+        drawerHost.addView(rootView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        setContentView(drawerHost);
+        buildDrawerOverlay();
+    }
+
+    // ==================== 左侧「文件位置」卡片 + 右侧「更多选项」面板 ====================
+
+    private interface PanelFill {
+        void fill(LinearLayout panel);
+    }
+
+    private void buildDrawerOverlay() {
+        drawerOverlay = new FrameLayout(this);
+        drawerOverlay.setBackgroundColor(0x66000000);
+        drawerOverlay.setClickable(true);
+        drawerOverlay.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                hideAllPanels();
+            }
+        });
+        drawerOverlay.setVisibility(View.GONE);
+
+        drawerPanel = makeSlidePanel();
+        drawerPanel.setVisibility(View.GONE);
+        FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(panelWidth(310, 0.86f), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START);
+        drawerOverlay.addView(drawerPanel, plp);
+
+        morePanel = makeSlidePanel();
+        morePanel.setVisibility(View.GONE);
+        FrameLayout.LayoutParams mlp = new FrameLayout.LayoutParams(panelWidth(320, 0.88f), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END);
+        drawerOverlay.addView(morePanel, mlp);
+
+        // 二级菜单面板：同样贴边全高，打开时覆盖在一级面板之上，从同一侧再次滑出
+        leftSubPanel = makeSlidePanel();
+        leftSubPanel.setVisibility(View.GONE);
+        leftSubPanel.setElevation(Ui.dp(this, 24));
+        FrameLayout.LayoutParams lslp = new FrameLayout.LayoutParams(panelWidth(310, 0.86f), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START);
+        drawerOverlay.addView(leftSubPanel, lslp);
+
+        rightSubPanel = makeSlidePanel();
+        rightSubPanel.setVisibility(View.GONE);
+        rightSubPanel.setElevation(Ui.dp(this, 24));
+        FrameLayout.LayoutParams rslp = new FrameLayout.LayoutParams(panelWidth(320, 0.88f), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END);
+        drawerOverlay.addView(rightSubPanel, rslp);
+
+        drawerHost.addView(drawerOverlay, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private LinearLayout makeSlidePanel() {
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setClickable(true);
+        // 左右滑出面板统一为直角矩形、贴边全高
+        panel.setBackground(Ui.roundBg(Ui.COLOR_BOTTOM_BG, 0x00000000, 16, this));
+        panel.setElevation(Ui.dp(this, 14));
+        return panel;
+    }
+
+    private int panelWidth(int dp, float fraction) {
+        return Math.min(Ui.dp(this, dp), (int) (getResources().getDisplayMetrics().widthPixels * fraction));
+    }
+
+    private void showDrawer() {
+        if (drawerOverlay == null || drawerPanel == null) return;
+        closeSubPanelsImmediate();
+        if (moreOpen) hideMoreImmediate();
+        moreOpen = false;
+        if (morePanel != null) morePanel.setVisibility(View.GONE);
+        populateDrawer();
+        drawerPanel.setVisibility(View.VISIBLE);
+        drawerOpen = true;
+        drawerOverlay.setVisibility(View.VISIBLE);
+        drawerOverlay.animate().cancel();
+        drawerOverlay.setAlpha(0f);
+        drawerOverlay.animate().alpha(1f).setDuration(180).start();
+        drawerPanel.animate().cancel();
+        drawerPanel.setTranslationX(-Ui.dp(this, 340));
+        drawerPanel.animate().translationX(0f).setDuration(230).start();
+    }
+
+    /** 打开左侧二级菜单：从左边再次滑出一层新面板，盖在一级「文件位置」面板之上 */
+    private void openLeftSub(String kind, final PanelFill fill) {
+        if (drawerOverlay == null || leftSubPanel == null) return;
+        if (rightSubOpen) closeRightSubImmediate();
+        if (moreOpen) hideMoreImmediate();
+        moreOpen = false;
+        if (morePanel != null) morePanel.setVisibility(View.GONE);
+        leftSubKind = kind;
+        leftSubOpen = true;
+        drawerOverlay.setVisibility(View.VISIBLE);
+        drawerOverlay.animate().cancel();
+        drawerOverlay.setAlpha(1f);
+        leftSubPanel.removeAllViews();
+        fill.fill(leftSubPanel);
+        leftSubPanel.setVisibility(View.VISIBLE);
+        leftSubPanel.bringToFront();
+        leftSubPanel.animate().cancel();
+        leftSubPanel.setTranslationX(-panelWidth(340, 0.92f));
+        leftSubPanel.animate().translationX(0f).setDuration(230).start();
+    }
+
+    /** 打开右侧二级菜单：从右边再次滑出一层新面板，盖在一级「更多选项」面板之上 */
+    private void openRightSub(String kind, final PanelFill fill) {
+        if (drawerOverlay == null || rightSubPanel == null) return;
+        if (leftSubOpen) closeLeftSubImmediate();
+        if (drawerOpen) hideDrawerImmediate();
+        drawerOpen = false;
+        if (drawerPanel != null) drawerPanel.setVisibility(View.GONE);
+        rightSubKind = kind;
+        rightSubOpen = true;
+        boolean wasVisible = drawerOverlay.getVisibility() == View.VISIBLE;
+        drawerOverlay.setVisibility(View.VISIBLE);
+        drawerOverlay.animate().cancel();
+        if (!wasVisible) {
+            drawerOverlay.setAlpha(0f);
+            drawerOverlay.animate().alpha(1f).setDuration(180).start();
+        } else if (drawerOverlay.getAlpha() < 1f) {
+            drawerOverlay.animate().alpha(1f).setDuration(150).start();
+        }
+        rightSubPanel.removeAllViews();
+        fill.fill(rightSubPanel);
+        rightSubPanel.setVisibility(View.VISIBLE);
+        rightSubPanel.bringToFront();
+        rightSubPanel.animate().cancel();
+        rightSubPanel.setTranslationX(Ui.dp(this, 380));
+        rightSubPanel.animate().translationX(0f).setDuration(230).start();
+    }
+
+    /** 二级菜单内部切换页面（例如 网络位置 -> 添加 FTP 表单），不重新滑出 */
+    private void replaceRightSub(String kind, final PanelFill fill) {
+        if (rightSubPanel == null) return;
+        rightSubKind = kind;
+        rightSubOpen = true;
+        rightSubPanel.animate().cancel();
+        rightSubPanel.setVisibility(View.VISIBLE);
+        rightSubPanel.setTranslationX(0f);
+        rightSubPanel.removeAllViews();
+        fill.fill(rightSubPanel);
+        rightSubPanel.bringToFront();
+    }
+
+    private void hideLeftSub() {
+        if (!leftSubOpen || leftSubPanel == null) return;
+        leftSubOpen = false;
+        leftSubKind = "";
+        final int w = leftSubPanel.getWidth() > 0 ? leftSubPanel.getWidth() : panelWidth(340, 0.92f);
+        leftSubPanel.animate().cancel();
+        leftSubPanel.animate().translationX(-w - Ui.dp(this, 8)).setDuration(190)
+                .withEndAction(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!leftSubOpen && leftSubPanel != null) leftSubPanel.setVisibility(View.GONE);
+                    }
+                }).start();
+    }
+
+    private void hideRightSub() {
+        if (!rightSubOpen || rightSubPanel == null) return;
+        rightSubOpen = false;
+        rightSubKind = "";
+        searchInput = null;
+        searchResultsBox = null;
+        final int w = rightSubPanel.getWidth() > 0 ? rightSubPanel.getWidth() : panelWidth(340, 0.92f);
+        rightSubPanel.animate().cancel();
+        rightSubPanel.animate().translationX(w + Ui.dp(this, 8)).setDuration(190)
+                .withEndAction(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!rightSubOpen && rightSubPanel != null) rightSubPanel.setVisibility(View.GONE);
+                        if (!drawerOpen && !moreOpen && !leftSubOpen && !rightSubOpen && drawerOverlay != null) {
+                            drawerOverlay.setVisibility(View.GONE);
+                        }
+                    }
+                }).start();
+        if (!drawerOpen && !moreOpen && drawerOverlay != null) {
+            drawerOverlay.animate().cancel();
+            drawerOverlay.animate().alpha(0f).setDuration(170).start();
+        }
+    }
+
+    private void closeLeftSubImmediate() {
+        leftSubOpen = false;
+        leftSubKind = "";
+        if (leftSubPanel != null) {
+            leftSubPanel.animate().cancel();
+            leftSubPanel.setVisibility(View.GONE);
+            leftSubPanel.setTranslationX(-Ui.dp(this, 360));
+        }
+    }
+
+    private void closeRightSubImmediate() {
+        rightSubOpen = false;
+        rightSubKind = "";
+        searchInput = null;
+        searchResultsBox = null;
+        if (rightSubPanel != null) {
+            rightSubPanel.animate().cancel();
+            rightSubPanel.setVisibility(View.GONE);
+            rightSubPanel.setTranslationX(Ui.dp(this, 380));
+        }
+    }
+
+    private void closeSubPanelsImmediate() {
+        closeLeftSubImmediate();
+        closeRightSubImmediate();
+    }
+
+    /** 从右侧「更多选项」或左侧「权限管理」打开权限二级页 */
+    private void openPermissionSub(final boolean fromLeft) {
+        if (fromLeft) {
+            if (!drawerOpen) showDrawer();
+            permScrollY = 0;
+            openLeftSub(SUB_PERM, new PanelFill() {
+                @Override
+                public void fill(LinearLayout panel) {
+                    fillPermissionPanel(panel, true);
+                }
+            });
+        } else {
+            if (!moreOpen) showMorePanel();
+            rightPermScrollY = 0;
+            openRightSub(SUB_PERM, new PanelFill() {
+                @Override
+                public void fill(LinearLayout panel) {
+                    fillPermissionPanel(panel, false);
+                }
+            });
+        }
+    }
+
+    /** 兼容旧入口：直接打开左侧权限二级页 */
+    private void openPermissionPanel() {
+        openPermissionSub(true);
+    }
+
+    private void hideDrawer() {
+        if (!drawerOpen || drawerOverlay == null || drawerPanel == null) return;
+        drawerOpen = false;
+        drawerPanel.animate().cancel();
+        drawerPanel.animate().translationX(-drawerPanel.getWidth() - Ui.dp(this, 8)).setDuration(190)
+                .withEndAction(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!drawerOpen && drawerPanel != null) drawerPanel.setVisibility(View.GONE);
+                        if (!drawerOpen && !moreOpen && !leftSubOpen && !rightSubOpen && drawerOverlay != null) drawerOverlay.setVisibility(View.GONE);
+                    }
+                }).start();
+        drawerOverlay.animate().cancel();
+        drawerOverlay.animate().alpha(0f).setDuration(170).start();
+    }
+
+    private void hideDrawerImmediate() {
+        if (!drawerOpen) return;
+        drawerOpen = false;
+        if (drawerPanel != null) {
+            drawerPanel.animate().cancel();
+            drawerPanel.setVisibility(View.GONE);
+            drawerPanel.setTranslationX(-Ui.dp(this, 360));
+        }
+    }
+
+    private void showMorePanel() {
+        if (drawerOverlay == null || morePanel == null) return;
+        closeSubPanelsImmediate();
+        if (drawerOpen) hideDrawerImmediate();
+        drawerOpen = false;
+        if (drawerPanel != null) drawerPanel.setVisibility(View.GONE);
+        populateMorePanel();
+        morePanel.setVisibility(View.VISIBLE);
+        moreOpen = true;
+        drawerOverlay.setVisibility(View.VISIBLE);
+        drawerOverlay.animate().cancel();
+        drawerOverlay.setAlpha(0f);
+        drawerOverlay.animate().alpha(1f).setDuration(180).start();
+        morePanel.animate().cancel();
+        morePanel.setTranslationX(Ui.dp(this, 360));
+        morePanel.animate().translationX(0f).setDuration(230).start();
+    }
+
+    private void hideMorePanel() {
+        if (!moreOpen || drawerOverlay == null || morePanel == null) return;
+        moreOpen = false;
+        morePanel.animate().cancel();
+        morePanel.animate().translationX(morePanel.getWidth() + Ui.dp(this, 8)).setDuration(190)
+                .withEndAction(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!moreOpen && morePanel != null) morePanel.setVisibility(View.GONE);
+                        if (!drawerOpen && !moreOpen && !leftSubOpen && !rightSubOpen && drawerOverlay != null) drawerOverlay.setVisibility(View.GONE);
+                    }
+                }).start();
+        drawerOverlay.animate().cancel();
+        drawerOverlay.animate().alpha(0f).setDuration(170).start();
+    }
+
+    private void hideMoreImmediate() {
+        if (!moreOpen) return;
+        moreOpen = false;
+        if (morePanel != null) {
+            morePanel.animate().cancel();
+            morePanel.setVisibility(View.GONE);
+            morePanel.setTranslationX(Ui.dp(this, 380));
+        }
+    }
+
+    private void hideAllPanels() {
+        if (leftSubOpen) closeLeftSubImmediate();
+        if (rightSubOpen) closeRightSubImmediate();
+        if (drawerOpen) {
+            hideDrawer();
+            return;
+        }
+        if (moreOpen) {
+            hideMorePanel();
+            return;
+        }
+        if (drawerOverlay != null && drawerOverlay.getVisibility() == View.VISIBLE) {
+            drawerOverlay.animate().cancel();
+            drawerOverlay.animate().alpha(0f).setDuration(150).withEndAction(new Runnable() {
+                @Override
+                public void run() {
+                    if (!drawerOpen && !moreOpen && !leftSubOpen && !rightSubOpen && drawerOverlay != null) {
+                        drawerOverlay.setVisibility(View.GONE);
+                    }
+                }
+            }).start();
+        }
+    }
+
+    /** 立即收起全部面板（执行跳转/打开位置时使用，避免动画残留） */
+    private void closeAllPanelsNow() {
+        closeSubPanelsImmediate();
+        hideDrawerImmediate();
+        hideMoreImmediate();
+        if (drawerOverlay != null) {
+            drawerOverlay.animate().cancel();
+            drawerOverlay.setVisibility(View.GONE);
+            drawerOverlay.setAlpha(0f);
+        }
+    }
+
+    /** 左侧面板：文件位置 + 常用目录 + 访问权限入口 */
+    private void populateDrawer() {
+        permScrollY = 0;
+        drawerPanel.removeAllViews();
+        addPanelHeader(drawerPanel, "文件位置", "选择当前窗格的浏览位置", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                hideDrawer();
+            }
+        });
+
+        ScrollView sv = new ScrollView(this);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(Ui.dp(this, 10), Ui.dp(this, 4), Ui.dp(this, 10), Ui.dp(this, 16));
+        sv.addView(content, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        drawerPanel.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        String base = Environment.getExternalStorageDirectory().getAbsolutePath();
+        if (base == null || base.isEmpty()) base = "/";
+
+        addDrawerSection(content, "资源库");
+        addDrawerItemAngular(content, "资源库", libraryOpen, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                hideDrawer();
+                enterLibraryHome();
+            }
+        });
+
+        addDrawerSection(content, "文件管理");
+        final int trashCount = TrashBin.load(this).size();
+        addDrawerItemAngular(content, "回收站（" + trashCount + " 项 · 保留 " + TrashBin.getKeepDays(this) + " 天）", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openLeftSub(SUB_TRASH, new PanelFill() {
+                    @Override
+                    public void fill(LinearLayout panel) {
+                        fillTrashPanel(panel);
+                    }
+                });
+            }
+        });
+
+        addDrawerSection(content, "常用位置");
+        final List<String> locLabels = new ArrayList<>();
+        final List<Location> locs = new ArrayList<>();
+
+        // —— 常用文件夹快捷入口（图片、相机、下载、文档、音乐、视频）
+        locLabels.add("内部存储");
+        locs.add(Location.local(base));
+        addStandardDir(locLabels, locs, base, "图片（Pictures）", "Pictures");
+        addStandardDir(locLabels, locs, base, "相册 / 相机（DCIM）", "DCIM");
+        addStandardDir(locLabels, locs, base, "下载目录（Download）", "Download");
+        addStandardDir(locLabels, locs, base, "文档（Documents）", "Documents");
+        addStandardDir(locLabels, locs, base, "音乐（Music）", "Music");
+        addStandardDir(locLabels, locs, base, "视频（Movies）", "Movies");
+        // Android/data 等受限目录：有「所有文件访问权限」时可直接浏览
+        if (new File(base, "Android/data").isDirectory()) {
+            locLabels.add("应用数据（Android/data）");
+            locs.add(Location.local(base + "/Android/data"));
+        }
+        // —— 存储卡 / 根目录 / 网络
+        try {
+            File[] dirs = getExternalFilesDirs(null);
+            if (dirs != null) {
+                for (File d : dirs) {
+                    if (d == null) continue;
+                    String p = d.getAbsolutePath();
+                    String inner = Environment.getExternalStorageDirectory().getAbsolutePath();
+                    if (p.startsWith(inner)) continue;
+                    int idx = p.indexOf("/Android/data/");
+                    String root = idx > 0 ? p.substring(0, idx) : p;
+                    if (!sameText(root, base)) {
+                        locLabels.add("存储卡  " + root);
+                        locs.add(Location.local(root));
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        locLabels.add("根目录 /");
+        locs.add(Location.local("/"));
+        locLabels.add("网络位置（SMB / FTP / FTPS / WebDAV）");
+        locs.add(Location.smbRoot());
+
+        final Location curLoc = active != null ? active.loc : null;
+        for (int i = 0; i < locs.size(); i++) {
+            final Location loc = locs.get(i);
+            boolean on = curLoc != null && sameLocation(curLoc, loc);
+            addDrawerItemAngular(content, locLabels.get(i), on, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    hideDrawer();
+                    exitLibrary();
+                    if (active != null) active.setLocation(loc);
+                }
+            });
+        }
+    }
+
+    /** 进入资源库主页（左侧三条杠 → 资源库） */
+    public void enterLibraryHome() {
+        if (libraryBox == null) return;
+        libraryOpen = true;
+        if (library == null) library = new LibraryBrowser(this, libraryBox);
+        if (panesBox != null) panesBox.setVisibility(View.GONE);
+        if (bottomBar != null) bottomBar.setVisibility(View.GONE);
+        libraryBox.setVisibility(View.VISIBLE);
+        if (btnSwapPane != null) btnSwapPane.setVisibility(View.GONE);
+        if (btnTopSearch != null) btnTopSearch.setVisibility(View.GONE);
+        if (topPath != null) topPath.setText("资源库");
+        updateTopLoading();
+        library.openHome(true);
+    }
+
+    /** 退出资源库，回到文件窗格 */
+    public void exitLibrary() {
+        if (!libraryOpen) return;
+        libraryOpen = false;
+        if (libraryBox != null) libraryBox.setVisibility(View.GONE);
+        if (panesBox != null) panesBox.setVisibility(View.VISIBLE);
+        if (bottomBar != null) bottomBar.setVisibility(View.VISIBLE);
+        if (btnTopSearch != null) btnTopSearch.setVisibility(View.VISIBLE);
+        if (btnSwapPane != null) btnSwapPane.setVisibility(viewMode != MODE_DUAL ? View.VISIBLE : View.GONE);
+        if (topPath != null && active != null && active.loc != null) topPath.setText(active.loc.title());
+        updateTopLoading();
+        refreshBottomBar();
+    }
+
+    public int getViewMode() {
+        return viewMode;
+    }
+
+    /** 资源库分类点击打开文件：图片/视频/音频使用同一分类列表作为连续浏览列表 */
+    public void openLibraryFile(List<FileItem> list, FileItem clicked) {
+        if (clicked == null || clicked.path == null) return;
+        if (clicked.kind == FileItem.KIND_IMAGE || (Pane.isImageName(clicked.name) && clicked.kind != FileItem.KIND_VIDEO)) {
+            ArrayList<String> urls = new ArrayList<String>();
+            ArrayList<String> titles = new ArrayList<String>();
+            if (list != null) {
+                for (FileItem f : list) {
+                    if (f == null || f.isDir || f.path == null) continue;
+                    if (f.kind == FileItem.KIND_IMAGE || Pane.isImageName(f.name)) {
+                        urls.add(f.path);
+                        titles.add(f.name);
+                    }
+                }
+            }
+            int idx = urls.indexOf(clicked.path);
+            if (idx < 0) {
+                urls.add(0, clicked.path);
+                titles.add(0, clicked.name);
+                idx = 0;
+            }
+            try {
+                Intent vi = new Intent(this, ImageViewerActivity.class);
+                vi.putStringArrayListExtra("urls", urls);
+                vi.putStringArrayListExtra("titles", titles);
+                vi.putExtra("index", idx);
+                startActivity(vi);
+            } catch (Throwable t) {
+                Ui.toast(this, "无法打开图片: " + t.getMessage());
+            }
+            return;
+        }
+        if (clicked.kind == FileItem.KIND_VIDEO || isSmbVideoName(clicked.name)) {
+            ArrayList<String> urls = new ArrayList<String>();
+            ArrayList<String> titles = new ArrayList<String>();
+            if (list != null) {
+                for (FileItem f : list) {
+                    if (f == null || f.isDir || f.path == null) continue;
+                    if (f.kind == FileItem.KIND_VIDEO || isSmbVideoName(f.name)) {
+                        urls.add(f.path);
+                        titles.add(f.name);
+                    }
+                }
+            }
+            int idx = urls.indexOf(clicked.path);
+            if (idx < 0) {
+                urls.add(0, clicked.path);
+                titles.add(0, clicked.name);
+                idx = 0;
+            }
+            try {
+                Intent vi = new Intent(this, VideoPlayerActivity.class);
+                vi.putStringArrayListExtra("urls", urls);
+                vi.putStringArrayListExtra("titles", titles);
+                vi.putExtra("index", idx);
+                vi.putExtra("url", urls.get(idx));
+                vi.putExtra("title", titles.get(idx));
+                startActivity(vi);
+            } catch (Throwable t) {
+                Ui.toast(this, "无法打开播放器: " + t.getMessage());
+            }
+            return;
+        }
+        if (clicked.kind == FileItem.KIND_AUDIO || isAudioName(clicked.name)) {
+            ArrayList<String> urls = new ArrayList<String>();
+            ArrayList<String> titles = new ArrayList<String>();
+            if (list != null) {
+                for (FileItem f : list) {
+                    if (f == null || f.isDir || f.path == null) continue;
+                    if (f.kind == FileItem.KIND_AUDIO || isAudioName(f.name)) {
+                        urls.add(f.path);
+                        titles.add(f.name);
+                    }
+                }
+            }
+            int idx = urls.indexOf(clicked.path);
+            if (idx < 0) {
+                urls.add(0, clicked.path);
+                titles.add(0, clicked.name);
+                idx = 0;
+            }
+            try {
+                Intent ai = new Intent(this, AudioPlayerActivity.class);
+                ai.putStringArrayListExtra("urls", urls);
+                ai.putStringArrayListExtra("titles", titles);
+                ai.putExtra("index", idx);
+                ai.putExtra("url", urls.get(idx));
+                ai.putExtra("title", titles.get(idx));
+                startActivity(ai);
+            } catch (Throwable t) {
+                Ui.toast(this, "无法打开音频播放器: " + t.getMessage());
+            }
+            return;
+        }
+        File f = new File(clicked.path);
+        if (!f.exists()) {
+            Ui.toast(this, "文件不存在");
+            return;
+        }
+        if (!openBuiltInFile(f, clicked.name)) openLocalFile(f);
+    }
+
+    private static boolean sameText(String a, String b) {
+        return a == null ? b == null : a.equals(b);
+    }
+
+    private void addStandardDir(List<String> labels, List<Location> locs, String base, String label, String sub) {
+        File d = new File(base, sub);
+        if (d.isDirectory()) {
+            labels.add(label);
+            locs.add(Location.local(d.getAbsolutePath()));
+        }
+    }
+
+    /** 直角卡片式入口：权限管理 · 临时 Root / Shizuku */
+    private void addPermissionEntryCard(LinearLayout parent) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12));
+        card.setBackground(Ui.roundBg(Ui.dark ? 0xFF1E2126 : 0xFFFFFFFF, Ui.COLOR_DIVIDER, 0, this));
+        card.setClickable(true);
+        card.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openPermissionSub(true);
+            }
+        });
+
+        TextView title = new TextView(this);
+        title.setText("权限管理 · 临时 Root / Shizuku  ›");
+        title.setTextSize(13.5f);
+        title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        title.setTextColor(Ui.COLOR_PRIMARY);
+        title.setSingleLine(true);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        card.addView(title);
+
+        TextView sub = new TextView(this);
+        sub.setText(fileAccessSummary() + "\nRoot：" + rootShortStatus() + "  ·  Shizuku：" + shizukuShortStatus());
+        sub.setTextSize(10.5f);
+        sub.setTextColor(Ui.COLOR_SUB);
+        sub.setLineSpacing(Ui.dp(this, 2), 1f);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = Ui.dp(this, 5);
+        card.addView(sub, slp);
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = Ui.dp(this, 4);
+        parent.addView(card, lp);
+    }
+
+    private String fileAccessSummary() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            return Environment.isExternalStorageManager() ? "所有文件访问：已开启" : "所有文件访问：未开启";
+        }
+        boolean ok = checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+        return ok ? "存储权限：已授权" : "存储权限：未授权";
+    }
+
+    private String rootShortStatus() {
+        if (RootShell.isRequesting()) return "正在申请…";
+        int st = RootShell.getState();
+        if (st == RootShell.STATE_GRANTED) return "已获取（uid=0）";
+        if (st == RootShell.STATE_DENIED) return "未通过";
+        return "未申请";
+    }
+
+    private String shizukuShortStatus() {
+        if (shizukuInstalledVersion() == null) return "未安装";
+        if (!shizukuAlive()) return "已安装·未启动";
+        return shizukuGranted() ? "已授权" : "已安装·待授权";
+    }
+
+    private String shizukuInstalledVersion() {
+        try {
+            android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo("moe.shizuku.privileged.api", 0);
+            return pi.versionName != null ? pi.versionName : "?";
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** 二级菜单页：访问权限 / 临时 Root / Shizuku（可在左侧或右侧二级面板中打开） */
+    private void fillPermissionPanel(final LinearLayout panel, final boolean fromLeft) {
+        if (panel == null) return;
+        int savedY = fromLeft ? permScrollY : rightPermScrollY;
+        for (int i = 0; i < panel.getChildCount(); i++) {
+            View ch = panel.getChildAt(i);
+            if (ch instanceof ScrollView) savedY = ((ScrollView) ch).getScrollY();
+        }
+        if (fromLeft) permScrollY = savedY; else rightPermScrollY = savedY;
+        panel.removeAllViews();
+        addSubHeader(panel, "访问权限", "文件访问 · 临时 Root · Shizuku", new Runnable() {
+            @Override
+            public void run() {
+                if (fromLeft) {
+                    populateDrawer();
+                    hideLeftSub();
+                } else {
+                    hideRightSub();
+                }
+            }
+        });
+
+        ScrollView sv = new ScrollView(this);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(Ui.dp(this, 10), Ui.dp(this, 4), Ui.dp(this, 10), Ui.dp(this, 18));
+        sv.addView(content, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        panel.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        final int restoreY = savedY;
+        final ScrollView restoreSv = sv;
+        sv.post(new Runnable() {
+            @Override
+            public void run() {
+                restoreSv.scrollTo(0, restoreY);
+            }
+        });
+
+        // ========== 文件访问 ==========
+        addDrawerSection(content, "文件访问");
+        if (Build.VERSION.SDK_INT >= 30) {
+            final boolean all = Environment.isExternalStorageManager();
+            addPermCard(content,
+                    "所有文件访问权限",
+                    all ? "已开启" : "未开启",
+                    all,
+                    all ? "可以读取手机存储、下载目录和 Android/data 等目录"
+                        : "Android 11 及以上需要开启「所有文件访问」，才能浏览完整存储和 Android/data",
+                    all ? null : "去开启",
+                    new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            openAllFilesSettings();
+                        }
+                    });
+        } else {
+            boolean read = checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+            boolean write = checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+            boolean both = read && write;
+            addPermCard(content,
+                    "存储读写权限",
+                    both ? "已授权" : (read ? "仅读取已授权" : "未授权"),
+                    both,
+                    "读取图片、下载和其他目录，并在存储中新建、复制、删除文件",
+                    both ? null : "申请授权",
+                    new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            requestPermissions(new String[]{
+                                    android.Manifest.permission.READ_EXTERNAL_STORAGE,
+                                    android.Manifest.permission.WRITE_EXTERNAL_STORAGE}, 2);
+                        }
+                    });
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            boolean img = checkSelfPermission(android.Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED;
+            boolean vid = checkSelfPermission(android.Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED;
+            boolean aud = checkSelfPermission(android.Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED;
+            int n = (img ? 1 : 0) + (vid ? 1 : 0) + (aud ? 1 : 0);
+            boolean allMedia = n == 3;
+            addPermCard(content,
+                    "媒体读取权限（图片 / 视频 / 音频）",
+                    allMedia ? "已授权（3 / 3）" : (n == 0 ? "未授权" : "部分已授权（" + n + " / 3）"),
+                    allMedia,
+                    "Android 13 及以上按媒体类型授权；图片、视频、音乐缩略图和查看器会用到",
+                    allMedia ? null : "申请授权",
+                    new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            requestPermissions(new String[]{
+                                    android.Manifest.permission.READ_MEDIA_IMAGES,
+                                    android.Manifest.permission.READ_MEDIA_VIDEO,
+                                    android.Manifest.permission.READ_MEDIA_AUDIO}, 3);
+                        }
+                    });
+        }
+
+        // ========== 临时 Root（内置持久 su 会话 + 高权限执行） ==========
+        addDrawerSection(content, "临时 Root（内置）");
+        boolean rRequesting = RootShell.isRequesting();
+        int rState = RootShell.getState();
+        boolean rOk = RootShell.isGranted();
+        String rStatus = rRequesting ? "正在申请…" : (rOk ? "已获取（uid=0）" : (rState == RootShell.STATE_DENIED ? "未通过 / 不可用" : "未申请"));
+        String rDesc;
+        if (rRequesting) rDesc = "正在等待 Root 管理器授权，请在弹出的窗口中点「允许」…";
+        else if (rOk) rDesc = "内置持久 su 会话已就绪（uid=0）。无需 Shizuku：可直接浏览 /Android/data、/data 等受限目录，查看/删除/重命名受限文件，并在下方 Root 终端执行命令；释放或退出应用后会话关闭。";
+        else if (rState == RootShell.STATE_IDLE) rDesc = "不依赖 Shizuku 的独立临时 Root：点击后由 Magisk / KernelSU / APatch 等 Root 管理器弹窗确认，授权后本应用内置持久 su 会话用于高权限执行，仅本次运行有效。设备未 Root 时不可用。";
+        else rDesc = RootShell.getDetail().isEmpty() ? "未获取到 Root 授权；请确认设备已 Root 并在 Root 管理器中允许本应用。" : RootShell.getDetail();
+        final String rBtn;
+        if (rRequesting) rBtn = null;
+        else if (rOk) rBtn = "释放临时 Root";
+        else if (rState == RootShell.STATE_DENIED) rBtn = "重新申请";
+        else rBtn = "申请临时 Root";
+        final boolean wasOk = rOk;
+        addPermCard(content,
+                "内置临时 Root（su）",
+                rStatus,
+                rOk,
+                rDesc,
+                rBtn,
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        if (wasOk) releaseTemporaryRoot();
+                        else requestTemporaryRoot();
+                    }
+                });
+
+        if (rOk) {
+            addRootTerminalCard(content);
+            addDrawerSection(content, "Root 文件访问");
+            addDrawerItemAngular(content, "打开 /Android/data", false, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    openRootDir(Environment.getExternalStorageDirectory().getAbsolutePath() + "/Android/data");
+                }
+            });
+            addDrawerItemAngular(content, "打开 /data/data", false, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    openRootDir("/data/data");
+                }
+            });
+        }
+
+        // ========== Shizuku ==========
+        addDrawerSection(content, "Shizuku（ADB 临时权限）");
+        String ver = shizukuInstalledVersion();
+        boolean installed = ver != null;
+        boolean alive = installed && shizukuAlive();
+        boolean granted = alive && shizukuGranted();
+        String shizukuStatus;
+        String shizukuDesc;
+        String shizukuBtn;
+        if (!installed) {
+            shizukuStatus = "未安装";
+            shizukuDesc = "未检测到 Shizuku。安装并启动 Shizuku 后，可在不 Root 的情况下通过 ADB 获得临时高权限。";
+            shizukuBtn = "了解 Shizuku";
+        } else if (!alive) {
+            shizukuStatus = "已安装 · 服务未启动";
+            shizukuDesc = "已检测到 Shizuku v" + ver + "，但服务尚未运行。请先打开 Shizuku，通过无线调试或连接电脑启动服务后再回来申请授权。";
+            shizukuBtn = "打开 Shizuku 启动服务";
+        } else if (!granted) {
+            shizukuStatus = "已安装 · 待授权";
+            shizukuDesc = "本应用已接入 Shizuku API。点击「申请 Shizuku 授权」后，Shizuku 会弹出授权窗口；允许后本应用会出现在 Shizuku 的「应用管理」列表中，并可获得 ADB 级临时权限。";
+            shizukuBtn = "申请 Shizuku 授权";
+        } else {
+            shizukuStatus = "已授权 · v" + ver;
+            shizukuDesc = "Shizuku 授权已生效，本应用已出现在 Shizuku 的「应用管理」列表中。已可通过 Shizuku（ADB shell 身份）浏览 Android/data、Android/obb 等受限目录并读取其中的文件；退出应用后授权仍由 Shizuku 管理，可随时撤回。";
+            shizukuBtn = "打开 Shizuku";
+        }
+        final boolean shizukuGrantedNow = granted;
+        final boolean shizukuAliveNow = alive;
+        addPermCard(content,
+                "Shizuku",
+                shizukuStatus,
+                granted,
+                shizukuDesc,
+                shizukuBtn,
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        if (shizukuGrantedNow) {
+                            openShizuku();
+                        } else if (shizukuAliveNow) {
+                            requestShizukuPermission();
+                        } else {
+                            openShizuku();
+                        }
+                    }
+                });
+        if (installed) {
+            addDrawerItemAngular(content, "打开 Shizuku 应用管理", false, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    openShizuku();
+                }
+            });
+        }
+
+        // ========== 其他 ==========
+        addDrawerSection(content, "其他");
+        addDrawerItemAngular(content, "打开系统应用权限设置", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                try {
+                    startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())));
+                } catch (Throwable t) {
+                    Ui.toast(MainActivity.this, "无法打开系统设置");
+                }
+            }
+        });
+    }
+
+    /** 直角权限状态卡片 */
+    private void addPermCard(LinearLayout parent, String titleText, String statusText, boolean ok,
+                             String descText, String buttonLabel, View.OnClickListener buttonClick) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12));
+        card.setBackground(Ui.roundBg(Ui.dark ? 0xFF1E2126 : 0xFFFFFFFF, ok ? Ui.COLOR_PRIMARY : Ui.COLOR_DIVIDER, 0, this));
+
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(this);
+        title.setText(titleText);
+        title.setTextSize(13.5f);
+        title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        title.setTextColor(Ui.COLOR_TEXT);
+        title.setSingleLine(true);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        titleRow.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView status = new TextView(this);
+        status.setText(statusText);
+        status.setTextSize(10.5f);
+        status.setTextColor(ok ? Ui.COLOR_PRIMARY : Ui.COLOR_SUB);
+        status.setSingleLine(true);
+        status.setGravity(Gravity.CENTER);
+        status.setPadding(Ui.dp(this, 8), Ui.dp(this, 3), Ui.dp(this, 8), Ui.dp(this, 3));
+        status.setBackground(Ui.roundBg(ok ? Ui.COLOR_SELECT : (Ui.dark ? 0xFF2A2D31 : 0xFFF1F5F9), 0, 0, this));
+        LinearLayout.LayoutParams stlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        stlp.leftMargin = Ui.dp(this, 8);
+        titleRow.addView(status, stlp);
+        card.addView(titleRow);
+
+        TextView desc = new TextView(this);
+        desc.setText(descText);
+        desc.setTextSize(10.5f);
+        desc.setTextColor(Ui.COLOR_SUB);
+        desc.setLineSpacing(Ui.dp(this, 2), 1f);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dlp.topMargin = Ui.dp(this, 6);
+        card.addView(desc, dlp);
+
+        if (buttonLabel != null && buttonClick != null) {
+            TextView btn = new TextView(this);
+            btn.setText(buttonLabel);
+            btn.setTextSize(12f);
+            btn.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            btn.setTextColor(0xFFFFFFFF);
+            btn.setGravity(Gravity.CENTER);
+            btn.setSingleLine(true);
+            btn.setPadding(Ui.dp(this, 16), Ui.dp(this, 8), Ui.dp(this, 16), Ui.dp(this, 8));
+            int btnFill = Ui.dark ? Ui.darken(Ui.COLOR_PRIMARY, 0.22f) : Ui.COLOR_PRIMARY;
+            btn.setBackground(Ui.roundBg(btnFill, 0, 0, this));
+            btn.setClickable(true);
+            btn.setOnClickListener(buttonClick);
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            blp.topMargin = Ui.dp(this, 10);
+            blp.gravity = Gravity.END;
+            card.addView(btn, blp);
+        }
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = Ui.dp(this, 4);
+        parent.addView(card, lp);
+    }
+
+    private void reloadPermissionUi() {
+        if (leftSubOpen && SUB_PERM.equals(leftSubKind)) {
+            fillPermissionPanel(leftSubPanel, true);
+        } else if (rightSubOpen && SUB_PERM.equals(rightSubKind)) {
+            fillPermissionPanel(rightSubPanel, false);
+        } else if (drawerOpen) {
+            populateDrawer();
+        }
+    }
+
+    private void openAllFilesSettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:" + getPackageName())));
+        } catch (Throwable t) {
+            try {
+                startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+            } catch (Throwable ignored) {
+                Ui.toast(this, "无法打开所有文件访问设置");
+            }
+        }
+    }
+
+    private void requestTemporaryRoot() {
+        if (RootShell.isRequesting()) return;
+        rootTermOut = "";
+        rootTermRunning = false;
+        reloadPermissionUi();
+        bg.execute(new Runnable() {
+            @Override
+            public void run() {
+                final boolean ok = RootShell.request();
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        Ui.toast(MainActivity.this, ok ? "已获取临时 Root（uid=0）" : "未获取到 Root 权限");
+                        if (ok) {
+                            // 若窗格正停在之前没有权限的受限目录，授权成功后立即重新加载
+                            try { if (left != null) left.load(); } catch (Throwable ignored) {}
+                            try { if (right != null) right.load(); } catch (Throwable ignored) {}
+                        }
+                        reloadPermissionUi();
+                    }
+                });
+            }
+        });
+    }
+
+    private void releaseTemporaryRoot() {
+        RootShell.release();
+        rootTermOut = "";
+        rootTermRunning = false;
+        Ui.toast(this, "已释放临时 Root（su 会话已关闭）");
+        try { if (left != null) left.load(); } catch (Throwable ignored) {}
+        try { if (right != null) right.load(); } catch (Throwable ignored) {}
+        reloadPermissionUi();
+    }
+
+    /** 内置 Root 终端卡片：在同一个持久 su 会话里执行高权限命令 */
+    private void addRootTerminalCard(LinearLayout parent) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12));
+        card.setBackground(Ui.roundBg(Ui.dark ? 0xFF1E2126 : 0xFFFFFFFF, Ui.COLOR_DIVIDER, 0, this));
+
+        TextView title = new TextView(this);
+        title.setText("内置 Root 终端");
+        title.setTextSize(13.5f);
+        title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        title.setTextColor(Ui.COLOR_TEXT);
+        card.addView(title);
+
+        TextView desc = new TextView(this);
+        desc.setText("命令直接在当前 su 会话中执行，例如：ls -l /data/data、cat /proc/mounts、id");
+        desc.setTextSize(10.5f);
+        desc.setTextColor(Ui.COLOR_SUB);
+        desc.setLineSpacing(Ui.dp(this, 2), 1f);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dlp.topMargin = Ui.dp(this, 5);
+        card.addView(desc, dlp);
+
+        final EditText input = new EditText(this);
+        input.setTextSize(12f);
+        input.setTextColor(Ui.COLOR_TEXT);
+        input.setHintTextColor(Ui.COLOR_SUB);
+        input.setTypeface(android.graphics.Typeface.MONOSPACE);
+        input.setSingleLine(true);
+        input.setHint("输入要执行的 Root 命令");
+        input.setText(rootTermCmd == null ? "" : rootTermCmd);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        input.setPadding(Ui.dp(this, 10), Ui.dp(this, 9), Ui.dp(this, 10), Ui.dp(this, 9));
+        input.setBackground(Ui.roundBg(Ui.dark ? 0xFF121418 : 0xFFF6F8FA, Ui.COLOR_DIVIDER, 0, this));
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ilp.topMargin = Ui.dp(this, 8);
+        card.addView(input, ilp);
+
+        TextView run = new TextView(this);
+        run.setText(rootTermRunning ? "执行中…" : "执行命令");
+        run.setTextSize(12f);
+        run.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        run.setTextColor(0xFFFFFFFF);
+        run.setGravity(Gravity.CENTER);
+        run.setSingleLine(true);
+        run.setPadding(Ui.dp(this, 16), Ui.dp(this, 8), Ui.dp(this, 16), Ui.dp(this, 8));
+        int btnFill = Ui.dark ? Ui.darken(Ui.COLOR_PRIMARY, 0.22f) : Ui.COLOR_PRIMARY;
+        run.setBackground(Ui.roundBg(btnFill, 0, 0, this));
+        run.setClickable(true);
+        run.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (rootTermRunning) return;
+                final String cmd = input.getText().toString().trim();
+                if (cmd.isEmpty()) {
+                    Ui.toast(MainActivity.this, "请输入要执行的命令");
+                    return;
+                }
+                if (!RootShell.isGranted()) {
+                    Ui.toast(MainActivity.this, "请先申请临时 Root");
+                    return;
+                }
+                rootTermCmd = cmd;
+                rootTermRunning = true;
+                rootTermOut = "> " + cmd + "\n执行中…";
+                reloadPermissionUi();
+                bg.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        RootShell.Result res = RootShell.exec(cmd, 15000);
+                        String text = res.output.trim().isEmpty() ? "(无输出)" : res.output;
+                        if (text.length() > 4000) text = text.substring(0, 4000) + "\n…（输出过长已截断）";
+                        final String finalText = "> " + cmd + "\n" + text + "\n[退出码 " + res.exitCode + "]";
+                        ui.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                rootTermRunning = false;
+                                rootTermOut = finalText;
+                                reloadPermissionUi();
+                            }
+                        });
+                    }
+                });
+            }
+        });
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.topMargin = Ui.dp(this, 8);
+        rlp.gravity = Gravity.END;
+        card.addView(run, rlp);
+
+        if (rootTermOut != null && !rootTermOut.isEmpty()) {
+            TextView out = new TextView(this);
+            out.setText(rootTermOut);
+            out.setTextSize(10.5f);
+            out.setTypeface(android.graphics.Typeface.MONOSPACE);
+            out.setTextColor(Ui.COLOR_TEXT);
+            out.setBackground(Ui.roundBg(Ui.dark ? 0xFF121418 : 0xFFF6F8FA, Ui.COLOR_DIVIDER, 0, this));
+            out.setPadding(Ui.dp(this, 10), Ui.dp(this, 8), Ui.dp(this, 10), Ui.dp(this, 8));
+            out.setLineSpacing(Ui.dp(this, 2), 1f);
+            out.setTextIsSelectable(true);
+            LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            olp.topMargin = Ui.dp(this, 8);
+            card.addView(out, olp);
+        }
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = Ui.dp(this, 4);
+        parent.addView(card, lp);
+    }
+
+    /** Root 模式下跳转到受限目录（先关闭所有面板） */
+    private void openRootDir(String path) {
+        closeAllPanelsNow();
+        if (active == null) active = left;
+        exitLibrary();
+        if (active != null) active.setLocation(Location.local(path));
+    }
+
+    private void registerShizukuListeners() {
+        if (shizukuListenersRegistered) return;
+        try {
+            Shizuku.addBinderReceivedListenerSticky(shizukuBinderListener);
+            Shizuku.addBinderDeadListener(shizukuBinderDeadListener);
+            Shizuku.addRequestPermissionResultListener(shizukuPermissionListener);
+            shizukuListenersRegistered = true;
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void unregisterShizukuListeners() {
+        if (!shizukuListenersRegistered) return;
+        try { Shizuku.removeBinderReceivedListener(shizukuBinderListener); } catch (Throwable ignored) {}
+        try { Shizuku.removeBinderDeadListener(shizukuBinderDeadListener); } catch (Throwable ignored) {}
+        try { Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener); } catch (Throwable ignored) {}
+        shizukuListenersRegistered = false;
+    }
+
+    private boolean shizukuAlive() {
+        try {
+            return Shizuku.pingBinder();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private boolean shizukuGranted() {
+        try {
+            return Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 向 Shizuku 发起运行时授权申请；同意后本应用会出现在 Shizuku「应用管理」列表 */
+    private void requestShizukuPermission() {
+        if (!shizukuAlive()) {
+            Ui.toast(this, "请先启动 Shizuku 服务");
+            openShizuku();
+            return;
+        }
+        try {
+            if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
+                Ui.toast(this, "Shizuku 已授权");
+                refreshPermissionPageAfterResume();
+                return;
+            }
+            Shizuku.requestPermission(SHIZUKU_PERMISSION_REQUEST_CODE);
+        } catch (Throwable t) {
+            Ui.toast(this, "无法申请 Shizuku 授权，请确认 Shizuku 服务已启动");
+            refreshPermissionPageAfterResume();
+        }
+    }
+
+    private void openShizuku() {
+        try {
+            Intent i = getPackageManager().getLaunchIntentForPackage("moe.shizuku.privileged.api");
+            if (i != null) {
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                return;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/")));
+        } catch (Throwable t) {
+            Ui.toast(this, "无法打开 Shizuku 页面");
+        }
+    }
+
+    /** 直角样式的面板条目（左上角「文件位置 / 访问权限」面板使用） */
+    private void addDrawerItemAngular(LinearLayout parent, String label, boolean on, View.OnClickListener click) {
+        TextView item = new TextView(this);
+        item.setText(on ? label + "  ✓" : label);
+        item.setTextSize(13.5f);
+        item.setTextColor(on ? Ui.COLOR_PRIMARY : Ui.COLOR_TEXT);
+        item.setSingleLine(true);
+        item.setEllipsize(TextUtils.TruncateAt.END);
+        item.setGravity(Gravity.CENTER_VERTICAL);
+        item.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12));
+        item.setBackground(Ui.roundBg(on ? Ui.COLOR_SELECT : 0x00000000, on ? Ui.COLOR_PRIMARY : Ui.COLOR_DIVIDER, 0, this));
+        item.setOnClickListener(click);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = Ui.dp(this, 5);
+        parent.addView(item, lp);
+    }
+
+    /** 右侧面板：更多选项（视图模式、配色、权限、关于） */
+    private void populateMorePanel() {
+        morePanel.removeAllViews();
+        addPanelHeader(morePanel, "更多选项", "视图、配色与其他设置", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                hideMorePanel();
+            }
+        });
+
+        ScrollView sv = new ScrollView(this);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(Ui.dp(this, 10), Ui.dp(this, 4), Ui.dp(this, 10), Ui.dp(this, 16));
+        sv.addView(content, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        morePanel.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        addDrawerSection(content, "视图模式");
+        addDrawerItem(content, "双列表模式", viewMode == MODE_DUAL, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                hideMorePanel();
+                setViewMode(MODE_DUAL);
+            }
+        });
+        addDrawerItem(content, "单列表模式", viewMode == MODE_SINGLE, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                hideMorePanel();
+                setViewMode(MODE_SINGLE);
+            }
+        });
+        addDrawerItem(content, "九宫格模式（文件夹信息 + 3列网格）", viewMode == MODE_GRID, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                hideMorePanel();
+                setViewMode(MODE_GRID);
+            }
+        });
+
+        addDrawerSection(content, "显示设置");
+        addDrawerItem(content, "显示图片 / 视频缩略图", Ui.showThumbnails, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Ui.setShowThumbnails(MainActivity.this, !Ui.showThumbnails);
+                refreshListDisplay();
+                Ui.toast(MainActivity.this, Ui.showThumbnails ? "已显示图片 / 视频缩略图" : "已隐藏缩略图，只显示默认图标");
+                populateMorePanel();
+            }
+        });
+        addDrawerItem(content, "显示文件大小", Ui.showFileSize, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Ui.setShowFileSize(MainActivity.this, !Ui.showFileSize);
+                refreshListDisplay();
+                Ui.toast(MainActivity.this, Ui.showFileSize ? "已显示文件大小" : "已隐藏文件大小");
+                populateMorePanel();
+            }
+        });
+        addDrawerItem(content, "显示系统隐藏文件", Ui.showHiddenFiles, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Ui.setShowHiddenFiles(MainActivity.this, !Ui.showHiddenFiles);
+                // 切换隐藏文件显示后立即重新加载两个窗格
+                try { if (left != null) left.load(); } catch (Throwable ignored) {}
+                try { if (right != null) right.load(); } catch (Throwable ignored) {}
+                Ui.toast(MainActivity.this, Ui.showHiddenFiles ? "已显示系统隐藏文件" : "已隐藏系统隐藏文件");
+                populateMorePanel();
+            }
+        });
+
+        addDrawerSection(content, "开屏默认显示");
+        addDrawerItem(content, "九宫格模式", defaultViewMode == MODE_GRID, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                hideMorePanel();
+                setDefaultViewMode(MODE_GRID);
+            }
+        });
+        addDrawerItem(content, "单列表模式", defaultViewMode == MODE_SINGLE, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                hideMorePanel();
+                setDefaultViewMode(MODE_SINGLE);
+            }
+        });
+        addDrawerItem(content, "双列表模式", defaultViewMode == MODE_DUAL, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                hideMorePanel();
+                setDefaultViewMode(MODE_DUAL);
+            }
+        });
+
+        addDrawerSection(content, "书签与开屏路径");
+        addDrawerItem(content, "将当前路径新增为书签", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                addCurrentBookmark();
+            }
+        });
+        Location curLoc = activeLocation();
+        Location startupLoc = BookmarkStore.loadStartup(this);
+        boolean isStartup = BookmarkStore.sameLocation(startupLoc, curLoc);
+        addDrawerItem(content, "记录当前路径为开屏路径", isStartup, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                recordCurrentAsStartup();
+            }
+        });
+        addDrawerItem(content, "书签文件夹  ›", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openBookmarkSub();
+            }
+        });
+
+        addDrawerSection(content, "文件工具");
+        addDrawerItem(content, "排序  ›", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openSortSub();
+            }
+        });
+        addDrawerItem(content, "网络位置（SMB / FTP / FTPS / WebDAV）  ›", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openNetworkSub();
+            }
+        });
+
+        addDrawerSection(content, "外观");
+        addDrawerItem(content, "配色  ›", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openThemeSub();
+            }
+        });
+
+        addDrawerSection(content, "其他");
+        addDrawerItem(content, "访问权限（临时 Root / Shizuku）  ›", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openPermissionSub(false);
+            }
+        });
+        addDrawerItem(content, "关于 / 使用说明  ›", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openAboutSub();
+            }
+        });
+    }
+
+    private void addPanelHeader(LinearLayout panel, String titleText, String subText, View.OnClickListener closeClick) {
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(Ui.dp(this, 16), Ui.dp(this, 16), Ui.dp(this, 10), Ui.dp(this, 10));
+        LinearLayout titleBox = new LinearLayout(this);
+        titleBox.setOrientation(LinearLayout.VERTICAL);
+        TextView title = new TextView(this);
+        title.setText(titleText);
+        title.setTextSize(18f);
+        title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        title.setTextColor(Ui.COLOR_TEXT);
+        titleBox.addView(title);
+        TextView sub = new TextView(this);
+        sub.setText(subText);
+        sub.setTextSize(10.5f);
+        sub.setTextColor(Ui.COLOR_SUB);
+        titleBox.addView(sub);
+        header.addView(titleBox, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView close = new TextView(this);
+        close.setText("×");
+        close.setTextSize(22f);
+        close.setTextColor(Ui.COLOR_TEXT);
+        close.setGravity(Gravity.CENTER);
+        close.setPadding(Ui.dp(this, 10), Ui.dp(this, 2), Ui.dp(this, 8), Ui.dp(this, 6));
+        close.setOnClickListener(closeClick);
+        header.addView(close);
+        panel.addView(header);
+
+        View line = new View(this);
+        line.setBackgroundColor(Ui.COLOR_DIVIDER);
+        panel.addView(line, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, Ui.dp(this, 1))));
+    }
+
+    /** 二级菜单面板头部：‹ 返回一级菜单 + 标题 + 关闭 */
+    private void addSubHeader(final LinearLayout panel, String titleText, String subText, final Runnable onBack) {
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(Ui.dp(this, 6), Ui.dp(this, 14), Ui.dp(this, 10), Ui.dp(this, 10));
+
+        TextView back = new TextView(this);
+        back.setText("‹");
+        back.setTextSize(26f);
+        back.setTextColor(Ui.COLOR_PRIMARY);
+        back.setGravity(Gravity.CENTER);
+        back.setPadding(Ui.dp(this, 8), 0, Ui.dp(this, 8), Ui.dp(this, 4));
+        back.setContentDescription("返回上一级");
+        back.setClickable(true);
+        back.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (onBack != null) onBack.run();
+            }
+        });
+        header.addView(back, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout titleBox = new LinearLayout(this);
+        titleBox.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams tblp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tblp.leftMargin = Ui.dp(this, 2);
+        header.addView(titleBox, tblp);
+
+        TextView title = new TextView(this);
+        title.setText(titleText);
+        title.setTextSize(17.5f);
+        title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        title.setTextColor(Ui.COLOR_TEXT);
+        title.setSingleLine(true);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        titleBox.addView(title);
+
+        TextView sub = new TextView(this);
+        sub.setText(subText == null ? "" : subText);
+        sub.setTextSize(10.5f);
+        sub.setTextColor(Ui.COLOR_SUB);
+        sub.setSingleLine(true);
+        sub.setEllipsize(TextUtils.TruncateAt.END);
+        titleBox.addView(sub);
+
+        TextView close = new TextView(this);
+        close.setText("×");
+        close.setTextSize(22f);
+        close.setTextColor(Ui.COLOR_TEXT);
+        close.setGravity(Gravity.CENTER);
+        close.setPadding(Ui.dp(this, 10), Ui.dp(this, 2), Ui.dp(this, 8), Ui.dp(this, 6));
+        close.setContentDescription("关闭菜单");
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                hideAllPanels();
+            }
+        });
+        header.addView(close);
+        panel.addView(header);
+
+        View line = new View(this);
+        line.setBackgroundColor(Ui.COLOR_DIVIDER);
+        panel.addView(line, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, Ui.dp(this, 1))));
+    }
+
+    /** 二级菜单里的直角按钮：主按钮实心主题色，次按钮描边 */
+    private TextView addPanelButton(LinearLayout parent, String label, boolean primary, View.OnClickListener click) {
+        TextView btn = new TextView(this);
+        btn.setText(label);
+        btn.setTextSize(13f);
+        btn.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        btn.setGravity(Gravity.CENTER);
+        btn.setSingleLine(true);
+        btn.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12));
+        int btnFill = Ui.dark ? Ui.darken(Ui.COLOR_PRIMARY, 0.22f) : Ui.COLOR_PRIMARY;
+        if (primary) {
+            btn.setTextColor(0xFFFFFFFF);
+            btn.setBackground(Ui.roundBg(btnFill, 0, 0, this));
+        } else {
+            btn.setTextColor(Ui.COLOR_TEXT);
+            btn.setBackground(Ui.roundBg(Ui.dark ? 0xFF1E2126 : 0xFFFFFFFF, Ui.COLOR_DIVIDER, 0, this));
+        }
+        btn.setClickable(true);
+        btn.setOnClickListener(click);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = Ui.dp(this, 8);
+        parent.addView(btn, lp);
+        return btn;
+    }
+
+    private TextView subNote(String text) {
+        TextView tv = new TextView(this);
+        tv.setText(text == null ? "" : text);
+        tv.setTextSize(11.5f);
+        tv.setTextColor(Ui.COLOR_SUB);
+        tv.setLineSpacing(Ui.dp(this, 2), 1f);
+        tv.setPadding(Ui.dp(this, 6), Ui.dp(this, 8), Ui.dp(this, 6), Ui.dp(this, 8));
+        return tv;
+    }
+
+    private static boolean sameLocation(Location a, Location b) {
+        if (a == null || b == null) return false;
+        if (a.type != b.type) return false;
+        if (!eqStr(a.path, b.path)) return false;
+        if (!eqStr(a.serverId, b.serverId)) return false;
+        return eqStr(a.share, b.share);
+    }
+
+    private static boolean eqStr(String x, String y) {
+        return x == null ? y == null : x.equals(y);
+    }
+
+    private void addDrawerSection(LinearLayout parent, String label) {
+        TextView sec = new TextView(this);
+        sec.setText(label);
+        sec.setTextSize(11.5f);
+        sec.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        sec.setTextColor(Ui.COLOR_PRIMARY);
+        sec.setPadding(Ui.dp(this, 6), Ui.dp(this, 12), Ui.dp(this, 6), Ui.dp(this, 4));
+        parent.addView(sec);
+    }
+
+    private void addDrawerItem(LinearLayout parent, String label, boolean on, View.OnClickListener click) {
+        TextView item = new TextView(this);
+        item.setText(on ? label + "  ✓" : label);
+        item.setTextSize(13.5f);
+        item.setTextColor(on ? Ui.COLOR_PRIMARY : Ui.COLOR_TEXT);
+        item.setSingleLine(true);
+        item.setEllipsize(TextUtils.TruncateAt.END);
+        item.setGravity(Gravity.CENTER_VERTICAL);
+        item.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12));
+        item.setBackground(Ui.roundBg(on ? 0x22FFFFFF : 0x00000000, 0x33FFFFFF, 9, this));
+        item.setOnClickListener(click);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = Ui.dp(this, 3);
+        parent.addView(item, lp);
+    }
+
+    private void arrangePanes() {
+        if (left == null || right == null) return;
+        landscape = true;
+        panesBox.removeAllViews();
+        panesBox.setOrientation(LinearLayout.HORIZONTAL);
+        if (viewMode == MODE_DUAL) {
+            // 双列表：竖屏、横屏都是左右等宽双栏（MT 管理器样式）
+            left.setGridMode(false);
+            right.setGridMode(false);
+            panesBox.addView(left.rootBox, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+            addDivider(true);
+            panesBox.addView(right.rootBox, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        } else {
+            Pane p = active != null ? active : left;
+            boolean g = viewMode == MODE_GRID;
+            left.setGridMode(g);
+            right.setGridMode(g);
+            panesBox.addView(p.rootBox, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
+        }
+    }
+
+    private void setViewMode(int mode) {
+        if (mode == viewMode) return;
+        viewMode = mode;
+        getSharedPreferences("cx", 0).edit().putInt("view_mode", mode).apply();
+        if (btnSwapPane != null) btnSwapPane.setVisibility(!libraryOpen && viewMode != MODE_DUAL ? View.VISIBLE : View.GONE);
+        arrangePanes();
+        if (libraryOpen) {
+            if (topPath != null) topPath.setText("资源库");
+            if (library != null) library.onViewModeChanged();
+        }
+        refreshBottomBar();
+        String[] names = {"双列表模式", "单列表模式", "九宫格模式"};
+        Ui.toast(this, "已切换为" + names[mode]);
+    }
+
+    /** 设置开屏默认显示模式；同时切换到该视图，下次启动按此模式打开 */
+    private void setDefaultViewMode(int mode) {
+        if (mode < MODE_DUAL || mode > MODE_GRID) mode = MODE_GRID;
+        defaultViewMode = mode;
+        Ui.saveDefaultViewMode(this, mode);
+        if (viewMode != mode) setViewMode(mode);
+        String[] names = {"双列表模式", "单列表模式", "九宫格模式"};
+        Ui.toast(this, "开屏默认已设为" + names[mode]);
+    }
+
+    /** 切换「显示文件大小」后刷新两个窗格的条目文字（不重新读目录，保持滚动位置） */
+    private void refreshListDisplay() {
+        try {
+            if (left != null && left.adapter != null) left.adapter.notifyDataSetChanged();
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (right != null && right.adapter != null) right.adapter.notifyDataSetChanged();
+        } catch (Throwable ignored) {
+        }
+        if (libraryOpen && library != null) {
+            try { library.refreshDisplay(); } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private void switchActivePane() {
+        if (left == null || right == null) return;
+        Pane p = active == left ? right : left;
+        active = p;
+        left.setActive(active == left);
+        right.setActive(active == right);
+        if (!libraryOpen && topPath != null && active != null && active.loc != null) topPath.setText(active.loc.title());
+        updateTopLoading();
+        arrangePanes();
+        refreshBottomBar();
+    }
+
+    /** 顶栏路径旁的加载转圈只在当前窗格加载时显示 */
+    private void updateTopLoading() {
+        if (topLoading == null) return;
+        boolean show = !libraryOpen && active != null && active.isLoading();
+        topLoading.setVisibility(show ? View.VISIBLE : View.GONE);
+    }
+
+    public void onLoadingChanged(Pane p, boolean loading) {
+        if (p == active) updateTopLoading();
+    }
+
+    /** 右上角滑出的切换提示（显示在屏幕右侧） */
+    private void showPaneTip(String msg) {
+        if (drawerHost == null) return;
+        if (paneTipView == null) {
+            TextView tv = new TextView(this);
+            tv.setTextSize(13f);
+            tv.setTextColor(0xFFFFFFFF);
+            tv.setPadding(Ui.dp(this, 14), Ui.dp(this, 10), Ui.dp(this, 14), Ui.dp(this, 10));
+            android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+            bg.setColor(0xE6202124);
+            tv.setBackground(bg);
+            tv.setElevation(Ui.dp(this, 8));
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
+            lp.rightMargin = Ui.dp(this, 14);
+            drawerHost.addView(tv, lp);
+            paneTipView = tv;
+        }
+        paneTipView.setText(msg);
+        paneTipView.setVisibility(View.VISIBLE);
+        paneTipView.setAlpha(0f);
+        paneTipView.setTranslationX(Ui.dp(this, 18));
+        paneTipView.animate().alpha(1f).translationX(0f).setDuration(180).start();
+        if (paneTipHide != null) ui.removeCallbacks(paneTipHide);
+        paneTipHide = new Runnable() {
+            @Override
+            public void run() {
+                if (paneTipView == null) return;
+                paneTipView.animate().alpha(0f).translationX(Ui.dp(MainActivity.this, 18)).setDuration(220).withEndAction(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (paneTipView != null) paneTipView.setVisibility(View.GONE);
+                    }
+                }).start();
+            }
+        };
+        ui.postDelayed(paneTipHide, 1500);
+    }
+
+    private void addDivider(boolean horizontal) {
+        divider = new View(this);
+        divider.setBackgroundColor(Ui.COLOR_DIVIDER);
+        if (horizontal) {
+            panesBox.addView(divider, new LinearLayout.LayoutParams(Ui.dp(this, 1), LinearLayout.LayoutParams.MATCH_PARENT));
+        } else {
+            panesBox.addView(divider, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(this, 1)));
+        }
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        arrangePanes();
+    }
+
+    // ==================== Pane.Host ====================
+
+    @Override
+    public void onPaneActivated(Pane p) {
+        if (active == p) {
+            if (!libraryOpen && topPath != null && p != null && p.loc != null) topPath.setText(p.loc.title());
+            updateTopLoading();
+            return;
+        }
+        active = p;
+        left.setActive(p == left);
+        right.setActive(p == right);
+        if (!libraryOpen && topPath != null && p != null && p.loc != null) topPath.setText(p.loc.title());
+        updateTopLoading();
+        refreshBottomBar();
+    }
+
+    @Override
+    public void onSelectionChanged(Pane p) {
+        if (p == active) refreshBottomBar();
+        if (!libraryOpen && topPath != null && active != null && active.loc != null) topPath.setText(active.loc.title());
+        updateTopLoading();
+    }
+
+    private Pane other(Pane p) {
+        return p == left ? right : left;
+    }
+
+    // ==================== 底部栏 ====================
+
+    private void refreshBottomBar() {
+        if (bottomButtons == null || active == null) return;
+        bottomButtons.removeAllViews();
+        if (!libraryOpen && topPath != null && active != null && active.loc != null) topPath.setText(active.loc.title());
+        updateTopLoading();
+        if (active.inArchive()) {
+            refreshArchiveBottomBar();
+            return;
+        }
+        addBottomBtn("← 返回", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                active.goUp();
+            }
+        });
+        addBottomBtn("新建", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                newMenu(v);
+            }
+        });
+        View bottomRefresh = buildRefreshButton(false);
+        bottomButtons.addView(bottomRefresh);
+        applyRefreshVisual(refreshing);
+        addDotsBtn();
+    }
+
+    /** 压缩包预览时的底部工具栏：返回 / 解压选中(N) / 解压全部 / ⋮（全选当前、清空勾选） */
+    private void refreshArchiveBottomBar() {
+        final Pane p = active;
+        addBottomBtn("← 返回", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                p.goUp();
+            }
+        });
+        addBottomBtn("解压选中(" + p.adapter.selected.size() + ")", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (p.adapter.selected.isEmpty()) {
+                    Ui.toast(MainActivity.this, "请先点条目右侧的方框勾选要解压的文件/文件夹");
+                    return;
+                }
+                archiveExtractDialog(p, false, v);
+            }
+        });
+        addBottomBtn("解压全部", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                archiveExtractDialog(p, true, v);
+            }
+        });
+        addDotsBtn();
+    }
+
+    /** 右下角「⋮」按钮：排序、搜索、网络以及勾选文件后的批量操作都收进这里 */
+    private void addDotsBtn() {
+        TextView b = Ui.barButton(this, "⋮", Ui.COLOR_BOTTOM_TEXT, null);
+        b.setTextSize(22f);
+        b.setGravity(Gravity.CENTER);
+        b.setIncludeFontPadding(false);
+        b.setPadding(Ui.dp(this, 2), 0, Ui.dp(this, 2), Ui.dp(this, 8));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+        lp.leftMargin = Ui.dp(this, 1);
+        lp.rightMargin = Ui.dp(this, 1);
+        b.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showDotsMenu(v);
+            }
+        });
+        bottomButtons.addView(b, lp);
+    }
+
+    private void showDotsMenu(final View anchor) {
+        final Pane p = active;
+        if (p == null) return;
+        final List<String> labels = new ArrayList<>();
+        final List<Runnable> acts = new ArrayList<>();
+        if (p.inArchive()) {
+            labels.add("全选当前");
+            acts.add(new Runnable() {
+                @Override
+                public void run() {
+                    p.adapter.selectAll();
+                    Ui.toast(MainActivity.this, "已勾选当前目录 " + p.adapter.getCount() + " 项");
+                }
+            });
+            labels.add("清空勾选");
+            acts.add(new Runnable() {
+                @Override
+                public void run() {
+                    p.adapter.clearSelection();
+                }
+            });
+        } else if (p.adapter.selecting) {
+            // 勾选状态下的菜单只显示文件操作，不再混杂排序/搜索/网络
+            labels.add("全选");
+            acts.add(new Runnable() {
+                @Override
+                public void run() {
+                    p.adapter.selectAll();
+                }
+            });
+            labels.add("清空勾选");
+            acts.add(new Runnable() {
+                @Override
+                public void run() {
+                    p.adapter.clearSelection();
+                }
+            });
+            labels.add("复制");
+            acts.add(new Runnable() {
+                @Override
+                public void run() {
+                    doCopyOrMove(false);
+                }
+            });
+            labels.add("移动");
+            acts.add(new Runnable() {
+                @Override
+                public void run() {
+                    doCopyOrMove(true);
+                }
+            });
+            labels.add("删除");
+            acts.add(new Runnable() {
+                @Override
+                public void run() {
+                    confirmDelete();
+                }
+            });
+            labels.add("压缩");
+            acts.add(new Runnable() {
+                @Override
+                public void run() {
+                    compressDialog();
+                }
+            });
+            final List<FileItem> selForExtract = p.adapter.selectedItems();
+            // 只有恰好勾选了一个受支持的压缩包时才显示「解压缩」，普通文件/文件夹不显示
+            boolean canExtract = selForExtract.size() == 1
+                    && selForExtract.get(0) != null
+                    && !selForExtract.get(0).isDir
+                    && !selForExtract.get(0).isServerNode
+                    && !selForExtract.get(0).isShareNode
+                    && FileItem.isSupportedArchive(selForExtract.get(0).name);
+            if (canExtract) {
+                labels.add("解压缩");
+                acts.add(new Runnable() {
+                    @Override
+                    public void run() {
+                        extractDialog(p, selForExtract.get(0), anchor);
+                    }
+                });
+            }
+            if (selForExtract.size() == 1 && selForExtract.get(0) != null) {
+                labels.add("属性");
+                acts.add(new Runnable() {
+                    @Override
+                    public void run() {
+                        showProperties(selForExtract.get(0));
+                    }
+                });
+            }
+            labels.add("重命名");
+            acts.add(new Runnable() {
+                @Override
+                public void run() {
+                    List<FileItem> sel = p.adapter.selectedItems();
+                    if (sel.size() != 1) {
+                        Ui.toast(MainActivity.this, "请只选中一项再重命名；多项请用「批量改名」");
+                        return;
+                    }
+                    renameDialog(sel.get(0));
+                }
+            });
+            if (selForExtract.size() >= 2) {
+                labels.add("批量改名");
+                acts.add(new Runnable() {
+                    @Override
+                    public void run() {
+                        batchRenameDialog(p.adapter.selectedItems());
+                    }
+                });
+            }
+            boolean hasFile = false;
+            final List<FileItem> batchFiles = new ArrayList<>();
+            for (FileItem x : selForExtract) {
+                if (x != null && !x.isDir && !x.isServerNode && !x.isShareNode) {
+                    hasFile = true;
+                    batchFiles.add(x);
+                }
+            }
+            if (!batchFiles.isEmpty()) {
+                labels.add("更改扩展名");
+                acts.add(new Runnable() {
+                    @Override
+                    public void run() {
+                        batchExtensionDialog(batchFiles);
+                    }
+                });
+            }
+            if (hasFile) {
+                labels.add("用其他应用打开");
+                acts.add(new Runnable() {
+                    @Override
+                    public void run() {
+                        openSelectedWithOtherApp(p);
+                    }
+                });
+            }
+            labels.add("取消选择");
+            acts.add(new Runnable() {
+                @Override
+                public void run() {
+                    p.adapter.clearSelection();
+                }
+            });
+        } else {
+            // 排序 / 网络已移到右上角「更多选项」，搜索改为右上角放大镜按钮
+            if (clipboard != null && !clipboard.isEmpty()) {
+                labels.add("粘贴");
+                acts.add(new Runnable() {
+                    @Override
+                    public void run() {
+                        doPaste();
+                    }
+                });
+                labels.add("取消剪切板");
+                acts.add(new Runnable() {
+                    @Override
+                    public void run() {
+                        clipboard = null;
+                        refreshBottomBar();
+                    }
+                });
+            }
+        }
+        if (labels.isEmpty()) {
+            Ui.toast(this, "剪贴板为空，可先勾选文件后复制或剪切");
+            return;
+        }
+        Ui.showMenu(this, anchor, labels, -1, new Ui.MenuPick() {
+            @Override
+            public void onPick(int which) {
+                try {
+                    acts.get(which).run();
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    /** 勾选后点「用其他应用打开」：单个文件走系统选择器，多个本地文件走批量分享 */
+    private void openSelectedWithOtherApp(final Pane p) {
+        List<FileItem> sel = p.adapter.selectedItems();
+        List<FileItem> files = new ArrayList<>();
+        for (FileItem it : sel) {
+            if (it != null && !it.isDir && !it.isServerNode && !it.isShareNode) files.add(it);
+        }
+        if (files.isEmpty()) {
+            Ui.toast(this, "勾选的不是文件，请勾选文件后再试");
+            return;
+        }
+        if (files.size() == 1) {
+            final FileItem f = files.get(0);
+            if (f.netProto > 0) {
+                openNetFile(p, f);
+            } else if (f.isSmb) {
+                taskResultFile = null;
+                runTask("正在下载 " + f.name, true, "已下载", new Task() {
+                    @Override
+                    public String run(ZipUtil.Progress prog) {
+                        taskResultFile = downloadRemoteFile(f, prog);
+                        return taskResultFile == null ? "下载失败，请检查网络连接" : null;
+                    }
+                }, new Runnable() {
+                    @Override
+                    public void run() {
+                        if (taskResultFile != null) openLocalFile(taskResultFile);
+                    }
+                });
+            } else {
+                openLocalFile(new File(f.path));
+            }
+            return;
+        }
+        ArrayList<Uri> uris = new ArrayList<>();
+        for (FileItem f : files) {
+            if (f.isNet()) {
+                Ui.toast(this, "网络文件请单个选中后再用其他应用打开");
+                return;
+            }
+            uris.add(MiniProvider.uriFor(new File(f.path)));
+        }
+        try {
+            Intent send = new Intent(Intent.ACTION_SEND_MULTIPLE);
+            send.setType("*/*");
+            send.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            Intent chooser = Intent.createChooser(send, "用其他应用打开");
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(chooser);
+        } catch (Throwable t) {
+            Ui.toast(this, "没有可接收这些文件的应用");
+        }
+    }
+
+    /** 压缩包预览里选择解压目标（菜单锚定被点按钮），再按选中/全部解压 */
+    private void archiveExtractDialog(final Pane p, final boolean all, final View anchor) {
+        final File arc = p.archiveFile;
+        final boolean remote = p.isSmbArchive();
+        if (arc == null && !remote) return;
+        if (p.isArchiveLoading()) {
+            Ui.toast(this, "还在读取压缩包，请稍候");
+            return;
+        }
+        if (p.archiveErr != null) {
+            Ui.toast(this, p.archiveErr);
+            return;
+        }
+        if (remote) {
+            archiveExtractDialogRemote(p, all, anchor);
+            return;
+        }
+        final String base = stripExt(arc.getName());
+        File parent = arc.getParentFile();
+        if (parent == null) parent = new File("/sdcard");
+        final List<String> labels = new ArrayList<>();
+        final List<File> dests = new ArrayList<>();
+        labels.add("解压到 " + base + "/（新建文件夹）");
+        dests.add(new File(parent, base));
+        labels.add("解压到压缩包当前目录");
+        dests.add(parent);
+        Pane op = other(p);
+        if (op != null && op.loc != null && op.loc.type == Location.LOCAL) {
+            File od = new File(op.loc.path);
+            if (od.isDirectory() && !od.getAbsolutePath().equals(parent.getAbsolutePath())) {
+                labels.add("解压到另一窗格 " + base + "/（新建）");
+                dests.add(new File(od, base));
+                labels.add("解压到另一窗格当前目录");
+                dests.add(od);
+            }
+        }
+        Ui.showMenu(this, anchor, labels, -1, new Ui.MenuPick() {
+            @Override
+            public void onPick(int which) {
+                final File dest = dests.get(which);
+                final LinkedHashSet<String> only;
+                if (all) {
+                    only = null;
+                } else {
+                    only = new LinkedHashSet<>();
+                    for (FileItem it : p.adapter.selectedItems()) only.add(it.path);
+                    if (only.isEmpty()) return;
+                }
+                runTask("正在解压", true, "已解压到 " + dest.getAbsolutePath(), new Task() {
+                    @Override
+                    public String run(ZipUtil.Progress prog) {
+                        try {
+                            if (only == null) return ZipUtil.extract(arc, dest, prog);
+                            return ZipUtil.extractSelected(arc, dest, only, prog);
+                        } catch (Throwable t) {
+                            String m = t.getMessage();
+                            return "解压失败: " + (m == null ? t.getClass().getSimpleName() : m);
+                        }
+                    }
+                }, new Runnable() {
+                    @Override
+                    public void run() {
+                        reloadPanes();
+                    }
+                });
+            }
+        });
+    }
+
+    /** 远端 SMB 压缩包解压：按需流式读取条目，可直接写回远端共享目录，也可解压到本机 */
+    private void archiveExtractDialogRemote(final Pane p, final boolean all, final View anchor) {
+        final String sid = p.archiveSmbServerId;
+        final String share = p.archiveSmbShare;
+        final String rel = p.archiveSmbRel;
+        final String name = p.arcName();
+        final String base = stripExt(name);
+        final String parentDir = p.arcSmbParentDir();
+        final File dlRoot = new File(android.os.Environment.getExternalStorageDirectory(), "Download");
+        final List<String> labels = new ArrayList<>();
+        final List<Integer> kinds = new ArrayList<>(); // 0 本机目录 1 远端目录
+        final List<File> localDests = new ArrayList<>();
+        final List<String> remoteDests = new ArrayList<>();
+
+        labels.add("在远端解压到 " + base + "/（同目录新建）");
+        kinds.add(1);
+        remoteDests.add(parentDir + base + "/");
+        localDests.add(null);
+
+        labels.add("在远端解压到压缩包当前目录");
+        kinds.add(1);
+        remoteDests.add(parentDir);
+        localDests.add(null);
+
+        labels.add("解压到本机 Download/" + base + "/");
+        kinds.add(0);
+        remoteDests.add(null);
+        localDests.add(new File(dlRoot, base));
+
+        Pane op = other(p);
+        if (op != null && op.loc != null && op.loc.type == Location.LOCAL) {
+            File od = new File(op.loc.path);
+            if (od.isDirectory()) {
+                labels.add("解压到本机另一窗格 " + base + "/（新建）");
+                kinds.add(0);
+                remoteDests.add(null);
+                localDests.add(new File(od, base));
+                labels.add("解压到本机另一窗格当前目录");
+                kinds.add(0);
+                remoteDests.add(null);
+                localDests.add(od);
+            }
+        }
+
+        Ui.showMenu(this, anchor, labels, -1, new Ui.MenuPick() {
+            @Override
+            public void onPick(int which) {
+                final LinkedHashSet<String> only;
+                if (all) {
+                    only = null;
+                } else {
+                    only = new LinkedHashSet<>();
+                    for (FileItem it : p.adapter.selectedItems()) only.add(it.path);
+                    if (only.isEmpty()) return;
+                }
+                final int kind = kinds.get(which);
+                final File ldest = localDests.get(which);
+                final String rdest = remoteDests.get(which);
+                final SmbManager.Server srv = SmbManager.find(sid);
+                if (srv == null) {
+                    Ui.toast(MainActivity.this, "找不到网络位置，请重新连接");
+                    return;
+                }
+                final String doneMsg = kind == 1 ? "已在远端解压到 " + rdest : "已解压到 " + (ldest == null ? "" : ldest.getAbsolutePath());
+                runTask("正在解压 " + name, true, doneMsg, new Task() {
+                    @Override
+                    public String run(ZipUtil.Progress prog) {
+                        try {
+                            SmbZip.Writer w;
+                            if (kind == 0) {
+                                ensureDir(ldest);
+                                w = SmbZip.localWriter(ldest);
+                            } else {
+                                w = SmbZip.smbWriter(srv, share, rdest);
+                            }
+                            return SmbZip.extract(srv, share, rel, only, w, prog, new SmbZip.Cancel() {
+                                @Override
+                                public boolean cancelled() {
+                                    return taskCancelled;
+                                }
+                            });
+                        } catch (Throwable t) {
+                            String m = t.getMessage();
+                            return "解压失败: " + (m == null ? t.getClass().getSimpleName() : m);
+                        }
+                    }
+                }, new Runnable() {
+                    @Override
+                    public void run() {
+                        reloadPanes();
+                    }
+                });
+            }
+        });
+    }
+
+    /** 刷新按钮：点击后「刷新」两字变成转圈 ProgressBar，刷新完成再恢复文字并顶部提示 */
+    private View buildRefreshButton(final boolean top) {
+        FrameLayout box = new FrameLayout(this);
+        final TextView label = new TextView(this);
+        label.setText("刷新");
+        label.setTextSize(top ? 12f : 12f);
+        label.setTextColor(top ? Ui.COLOR_ON_BAR : Ui.COLOR_BOTTOM_TEXT);
+        label.setGravity(Gravity.CENTER);
+        label.setPadding(Ui.dp(this, top ? 9 : 10), Ui.dp(this, top ? 7 : 5), Ui.dp(this, top ? 9 : 10), Ui.dp(this, top ? 7 : 5));
+        label.setSingleLine(true);
+        box.addView(label, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+
+        ProgressBar spin = new ProgressBar(this, null, android.R.attr.progressBarStyleSmall);
+        spin.setIndeterminate(true);
+        try {
+            spin.setIndeterminateTintList(ColorStateList.valueOf(top ? Ui.COLOR_ON_BAR : Ui.COLOR_BOTTOM_TEXT));
+        } catch (Throwable ignored) {
+        }
+        int ss = Ui.dp(this, top ? 16 : 17);
+        FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(ss, ss, Gravity.CENTER);
+        spin.setVisibility(View.GONE);
+        box.addView(spin, slp);
+
+        View.OnClickListener click = new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                doRefreshWithFeedback();
+            }
+        };
+        box.setOnClickListener(click);
+        label.setOnClickListener(click);
+        spin.setOnClickListener(click);
+
+        if (top) {
+            topRefreshLabel = label;
+            topRefreshSpin = spin;
+            box.setPadding(Ui.dp(this, 2), 0, Ui.dp(this, 2), 0);
+            box.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT));
+        } else {
+            bottomRefreshLabel = label;
+            bottomRefreshSpin = spin;
+            box.setPadding(Ui.dp(this, 2), 0, Ui.dp(this, 2), 0);
+            LinearLayout.LayoutParams blp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+            blp2.leftMargin = Ui.dp(this, 1);
+            blp2.rightMargin = Ui.dp(this, 1);
+            box.setLayoutParams(blp2);
+        }
+        return box;
+    }
+
+    private void applyRefreshVisual(boolean spinning) {
+        if (topRefreshLabel != null) topRefreshLabel.setVisibility(spinning ? View.INVISIBLE : View.VISIBLE);
+        if (topRefreshSpin != null) topRefreshSpin.setVisibility(spinning ? View.VISIBLE : View.GONE);
+        if (bottomRefreshLabel != null) bottomRefreshLabel.setVisibility(spinning ? View.INVISIBLE : View.VISIBLE);
+        if (bottomRefreshSpin != null) bottomRefreshSpin.setVisibility(spinning ? View.VISIBLE : View.GONE);
+    }
+
+    /** 刷新左右窗格：按钮转圈动画 + 完成时顶部弹提示（动画至少展示 450ms，避免一闪而过看不见） */
+    private void doRefreshWithFeedback() {
+        if (refreshing || left == null || right == null) return;
+        refreshing = true;
+        refreshStartAt = android.os.SystemClock.uptimeMillis();
+        refreshPending = 2;
+        applyRefreshVisual(true);
+        final Runnable one = new Runnable() {
+            @Override
+            public void run() {
+                if (!refreshing) return;
+                refreshPending--;
+                if (refreshPending > 0) return;
+                long elapsed = android.os.SystemClock.uptimeMillis() - refreshStartAt;
+                long remain = 450 - elapsed;
+                Runnable finish = new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!refreshing) return;
+                        refreshing = false;
+                        applyRefreshVisual(false);
+                        showTopTip("刷新完成");
+                    }
+                };
+                if (remain > 0) ui.postDelayed(finish, remain);
+                else ui.post(finish);
+            }
+        };
+        left.load(one);
+        right.load(one);
+    }
+
+    /** 应用内顶部提示条（系统 Toast 在 Android 11+ 会忽略重力强制显示在底部，所以自绘一条在最上方弹出） */
+    private void showTopTip(String msg) {
+        try {
+            final FrameLayout content = (FrameLayout) findViewById(android.R.id.content);
+            if (content == null) return;
+            final TextView tip = new TextView(this);
+            tip.setText(msg);
+            tip.setTextSize(12.5f);
+            tip.setTextColor(0xFFFFFFFF);
+            tip.setPadding(Ui.dp(this, 16), Ui.dp(this, 8), Ui.dp(this, 16), Ui.dp(this, 8));
+            tip.setBackground(Ui.roundBg(0xE6202124, 0x00000000, 6, this));
+            tip.setElevation(Ui.dp(this, 4));
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+            lp.topMargin = Ui.dp(this, 58);
+            tip.setAlpha(0f);
+            content.addView(tip, lp);
+            tip.animate().alpha(1f).setDuration(140).start();
+            ui.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    tip.animate().alpha(0f).setDuration(260).withEndAction(new Runnable() {
+                        @Override
+                        public void run() {
+                            try {
+                                content.removeView(tip);
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    }).start();
+                }
+            }, 1500);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void addBottomBtn(String label, View.OnClickListener l) {
+        TextView b = Ui.barButton(this, label, Ui.COLOR_BOTTOM_TEXT, l);
+        b.setTextSize(13.5f);
+        b.setGravity(Gravity.CENTER);
+        b.setSingleLine(true);
+        b.setIncludeFontPadding(false);
+        b.setPadding(Ui.dp(this, 2), Ui.dp(this, 6), Ui.dp(this, 2), Ui.dp(this, 6));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+        lp.leftMargin = Ui.dp(this, 1);
+        lp.rightMargin = Ui.dp(this, 1);
+        bottomButtons.addView(b, lp);
+    }
+
+    // ==================== 顶部按钮 ====================
+
+    private void showLocationMenu(View anchor) {
+        final List<String> labels = new ArrayList<>();
+        final List<Location> locs = new ArrayList<>();
+        labels.add("内部存储");
+        locs.add(Location.local(Environment.getExternalStorageDirectory().getAbsolutePath()));
+        // SD 卡
+        try {
+            File[] dirs = getExternalFilesDirs(null);
+            if (dirs != null) {
+                for (File d : dirs) {
+                    if (d == null) continue;
+                    String p = d.getAbsolutePath();
+                    String inner = Environment.getExternalStorageDirectory().getAbsolutePath();
+                    if (p.startsWith(inner)) continue;
+                    int idx = p.indexOf("/Android/data/");
+                    String root = idx > 0 ? p.substring(0, idx) : p;
+                    labels.add("存储卡  " + root);
+                    locs.add(Location.local(root));
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        labels.add("根目录 /");
+        locs.add(Location.local("/"));
+        labels.add("网络位置 (SMB / FTP / FTPS / WebDAV)");
+        locs.add(Location.smbRoot());
+        labels.add("下载目录");
+        locs.add(Location.local(Environment.getExternalStorageDirectory().getAbsolutePath() + "/Download"));
+
+        Ui.showMenu(this, anchor, labels, -1, new Ui.MenuPick() {
+            @Override
+            public void onPick(int which) {
+                active.setLocation(locs.get(which));
+            }
+        });
+    }
+
+    public void onHeaderClicked(final Pane p) {
+        if (p.loc.type == Location.LOCAL) {
+            openJumpSub(p);
+        } else {
+            copyText(p.loc.title());
+            Ui.toast(this, "已复制路径");
+        }
+    }
+
+    /** 点击顶栏路径：从右侧滑出与二级面板同风格的「跳转路径」面板 */
+    private void openJumpSub(final Pane p) {
+        openRightSub(SUB_JUMP, new PanelFill() {
+            @Override
+            public void fill(LinearLayout panel) {
+                fillJumpPanel(panel, p);
+            }
+        });
+    }
+
+    private void fillJumpPanel(final LinearLayout panel, final Pane p) {
+        addSubHeader(panel, "跳转路径", "输入本地绝对路径", new Runnable() {
+            @Override
+            public void run() {
+                hideRightSub();
+            }
+        });
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 20));
+
+        TextView cur = new TextView(this);
+        cur.setText("当前路径");
+        cur.setTextSize(11.5f);
+        cur.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        cur.setTextColor(Ui.COLOR_PRIMARY);
+        content.addView(cur);
+
+        TextView curPath = new TextView(this);
+        curPath.setText(p.loc.title());
+        curPath.setTextSize(11.5f);
+        curPath.setTextColor(Ui.COLOR_SUB);
+        curPath.setPadding(Ui.dp(this, 2), Ui.dp(this, 4), Ui.dp(this, 2), Ui.dp(this, 8));
+        content.addView(curPath);
+
+        TextView lab = new TextView(this);
+        lab.setText("目标路径");
+        lab.setTextSize(11.5f);
+        lab.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        lab.setTextColor(Ui.COLOR_PRIMARY);
+        content.addView(lab);
+
+        final EditText et = new EditText(this);
+        et.setText(p.loc.path);
+        et.setSingleLine(true);
+        et.setTextSize(13f);
+        et.setTextColor(Ui.COLOR_TEXT);
+        et.setHintTextColor(Ui.COLOR_SUB);
+        et.setHint("例如 /storage/emulated/0/Download");
+        et.setBackground(Ui.roundBg(Ui.dark ? 0xFF1E2126 : 0xFFFFFFFF, Ui.COLOR_DIVIDER, 0, this));
+        et.setPadding(Ui.dp(this, 12), Ui.dp(this, 11), Ui.dp(this, 12), Ui.dp(this, 11));
+        LinearLayout.LayoutParams etlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        etlp.topMargin = Ui.dp(this, 6);
+        content.addView(et, etlp);
+
+        addPanelButton(content, "跳转到此路径", true, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String path = et.getText().toString().trim();
+                if (path.isEmpty()) {
+                    Ui.toast(MainActivity.this, "请输入目标路径");
+                    return;
+                }
+                if (!path.startsWith("/")) path = "/" + path;
+                closeAllPanelsNow();
+                p.setLocation(Location.local(path));
+            }
+        });
+        addPanelButton(content, "复制当前路径", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                copyText(p.loc.title());
+                Ui.toast(MainActivity.this, "已复制当前路径");
+            }
+        });
+        addPanelButton(content, "取消", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                hideRightSub();
+            }
+        });
+        content.addView(subNote("支持本地绝对路径（以 / 开头）；网络路径请通过右上角「更多选项 → 网络位置」打开。"));
+        panel.addView(content, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    private void copyText(String s) {
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            cm.setPrimaryClip(ClipData.newPlainText("path", s));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void showMoreMenu(View anchor) {
+        final List<String> items = new ArrayList<>();
+        final List<Integer> actions = new ArrayList<>();
+        // 0..2 视图模式；3 切换窗格；4 设置/配色；5 权限设置；6 关于
+        items.add("双列表模式");
+        actions.add(0);
+        items.add("单列表模式");
+        actions.add(1);
+        items.add("九宫格模式（文件夹信息 + 3列网格）");
+        actions.add(2);
+        items.add("设置 / 配色");
+        actions.add(4);
+        items.add("权限设置");
+        actions.add(5);
+        items.add("关于 / 使用说明");
+        actions.add(6);
+        Ui.showMenu(this, anchor, items, viewMode == MODE_DUAL ? 0 : (viewMode == MODE_SINGLE ? 1 : 2), new Ui.MenuPick() {
+            @Override
+            public void onPick(int which) {
+                int act = actions.get(which);
+                switch (act) {
+                    case 0:
+                        setViewMode(MODE_DUAL);
+                        break;
+                    case 1:
+                        setViewMode(MODE_SINGLE);
+                        break;
+                    case 2:
+                        setViewMode(MODE_GRID);
+                        break;
+                    case 3:
+                        switchActivePane();
+                        break;
+                    case 4:
+                        showSettings();
+                        break;
+                    case 5:
+                        openPermissionPanel();
+                        break;
+                    default:
+                        showAbout();
+                        break;
+                }
+            }
+        });
+    }
+
+    /** 配色：右侧二级面板，不再弹居中窗口 */
+    private void showSettings() {
+        openThemeSub();
+    }
+
+    private void openThemeSub() {
+        openRightSub(SUB_THEME, new PanelFill() {
+            @Override
+            public void fill(LinearLayout panel) {
+                fillThemePanel(panel);
+            }
+        });
+    }
+
+    private void fillThemePanel(final LinearLayout panel) {
+        addSubHeader(panel, "配色", "点一下色块立即切换主配色；深色 / 浅色跟随系统自动适配", new Runnable() {
+            @Override
+            public void run() {
+                hideRightSub();
+            }
+        });
+        ScrollView sv = new ScrollView(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(Ui.dp(this, 14), Ui.dp(this, 6), Ui.dp(this, 14), Ui.dp(this, 18));
+        sv.addView(box, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        panel.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        box.addView(subNote("点一下色块立即切换主配色；深色 / 浅色跟随系统自动适配"));
+        final int cur = Ui.loadThemeIndex(this);
+        int cols = 4;
+        LinearLayout row = null;
+        for (int i = 0; i < Ui.THEME_COLORS.length; i++) {
+            if (i % cols == 0) {
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                rlp.topMargin = Ui.dp(this, 6);
+                box.addView(row, rlp);
+            }
+            final int idx = i;
+            LinearLayout cell = new LinearLayout(this);
+            cell.setOrientation(LinearLayout.VERTICAL);
+            cell.setGravity(Gravity.CENTER_HORIZONTAL);
+            cell.setClickable(true);
+            cell.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 6));
+            row.addView(cell, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+            View dot = new View(this);
+            int ds = Ui.dp(this, 40);
+            android.graphics.drawable.GradientDrawable sw = Ui.swatch(Ui.THEME_COLORS[i]);
+            if (i == cur) sw.setStroke(Math.max(2, Ui.dp(this, 2.2f)), Ui.COLOR_TEXT);
+            dot.setBackground(sw);
+            dot.setElevation(Ui.dp(this, 2));
+            cell.addView(dot, new LinearLayout.LayoutParams(ds, ds));
+
+            TextView nm = new TextView(this);
+            nm.setText(Ui.THEME_NAMES[i] + (i == cur ? " ✓" : ""));
+            nm.setTextSize(10.5f);
+            nm.setGravity(Gravity.CENTER);
+            nm.setTextColor(i == cur ? Ui.COLOR_PRIMARY : Ui.COLOR_SUB);
+            nm.setSingleLine(true);
+            LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            nlp.topMargin = Ui.dp(this, 5);
+            cell.addView(nm, nlp);
+
+            cell.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    getSharedPreferences(Ui.PREF, 0).edit().putInt(Ui.KEY_THEME, idx).apply();
+                    Ui.toast(MainActivity.this, "已切换为「" + Ui.THEME_NAMES[idx] + "」配色");
+                    recreate();
+                }
+            });
+        }
+    }
+
+    /** 关于：右侧二级面板 */
+    private void showAbout() {
+        openAboutSub();
+    }
+
+    private void openAboutSub() {
+        openRightSub(SUB_ABOUT, new PanelFill() {
+            @Override
+            public void fill(LinearLayout panel) {
+                fillAboutPanel(panel);
+            }
+        });
+    }
+
+    private void fillAboutPanel(final LinearLayout panel) {
+        addSubHeader(panel, "关于 / 使用说明", "AG管理器", new Runnable() {
+            @Override
+            public void run() {
+                hideRightSub();
+            }
+        });
+        ScrollView sv = new ScrollView(this);
+        TextView tv = new TextView(this);
+        tv.setText(aboutMessage());
+        tv.setTextSize(12f);
+        tv.setTextColor(Ui.COLOR_TEXT);
+        tv.setLineSpacing(Ui.dp(this, 3), 1f);
+        tv.setPadding(Ui.dp(this, 14), Ui.dp(this, 10), Ui.dp(this, 14), Ui.dp(this, 22));
+        tv.setTextIsSelectable(true);
+        sv.addView(tv, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        panel.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+    }
+
+    private String aboutMessage() {
+        return "AG管理器\n\n"
+                + "· 双窗格：竖屏、横屏都是左右两栏；点哪个窗格，底部操作就作用于哪个窗格\n"
+                + "· 左上角三条横杠打开「文件位置」面板：内部存储、图片、相册/相机、下载、文档、音乐、视频、应用数据、根目录与网络快捷入口；访问权限统一放在右上角「更多选项」中\n"
+                + "· 右上角「更多选项」：视图模式、显示图片 / 视频缩略图、显示文件大小、显示系统隐藏文件、开屏默认显示；可直接「将当前路径新增为书签」「记录当前路径为开屏路径」；点「书签文件夹 / 排序 / 网络位置 / 配色 / 权限设置 / 关于」会从右侧再次滑出二级面板\n"
+                + "· 二级面板左上角「‹」返回一级菜单，右上角「×」关闭全部面板；按系统返回键也会先退回上一级\n"
+                + "· 书签与开屏路径：书签保存当前活动窗格的本地或网络路径，点「书签文件夹」进入二级面板可点击打开或删除；开屏路径保存后下次启动自动打开该位置\n"
+                + "· 右上角「更多选项 → 访问权限（临时 Root / Shizuku）」：所有文件访问权限、存储/媒体权限、内置临时 Root（su，持久会话 + Root 终端 + 受限文件访问）、Shizuku 接入与授权申请（授权后可通过 Shizuku 访问 Android/data、Android/obb）\n"
+                + "· 点击顶栏路径会从右侧滑出直角风格的「跳转路径」面板，可输入本地绝对路径跳转或复制当前路径\n"
+                + "· 网络位置：支持 SMB（SMB2/SMB3）、FTP、FTPS（显式 TLS）、WebDAV（HTTP / HTTPS）；支持目录浏览、搜索、下载打开、上传、新建、重命名、删除与压缩包预览/解压\n"
+                + "· 顶栏放大镜：从右侧滑出搜索二级面板，在当前目录内搜索并在面板内列出结果\n"
+                + "· 底部：返回、新建、刷新、⋮（勾选后的批量操作与粘贴）\n"
+                + "· 每个条目右侧有勾选框，勾选后在底部点「解压缩」；长按也可多选\n"
+                + "· 九宫格顶部信息卡显示当前文件夹的总大小、创建日期、文件夹数和文件数\n"
+                + "· 配色可切换：森林绿 / 天空蓝 / 香芋紫 / 蜜桃粉 / 活力橙 / 青碧 / 落日红 / 石墨灰\n"
+                + "· 内置查看器/播放器：视频（系统 MediaPlayer + LibVLC 双引擎）、音频播放器、图片查看器、文本/代码/CSV 查看器、Word(docx) 纯文本查看、HTML/HTM/SVG 查看器、PDF 查看器、压缩包预览\n"
+                + "· 解压支持 7-Zip 引擎：7z、zip（自动识别 GBK 中文名）、rar、tar、tar.gz/tgz、gz\n"
+                + "· 加载本地大文件夹或网络目录时，顶栏路径旁与窗格标题旁会显示转圈加载指示";
+    }
+
+    // ==================== 权限/根路径 ====================
+
+    private boolean ensureWritableLocal(File dir) {
+        if (dir == null) return false;
+        if (!dir.exists()) {
+            Ui.toast(this, "目录不存在: " + dir.getAbsolutePath());
+            return false;
+        }
+        return true;
+    }
+
+    // ==================== 打开 / 进入 ====================
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        // 离开界面前把两个窗格的滚动位置落盘，系统回收进程后再回来也能停在原位置
+        try {
+            if (left != null) left.saveScroll();
+            if (right != null) right.saveScroll();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public void openItem(final Pane p, final FileItem it) {
+        try { if (p != null) p.saveScroll(); } catch (Throwable ignored) {}
+        // FTP / FTPS / WebDAV 等网络文件：先下载到应用缓存，再交给内置查看器或系统应用打开
+        if (it.netProto > 0 && !it.isDir && !it.isServerNode && !it.isShareNode) {
+            openNetFile(p, it);
+            return;
+        }
+        if (!it.isSmb && !it.isDir && !it.isServerNode && !it.isShareNode
+                && needsRootRead(it.path)
+                && (RootShell.isGranted() || ShizukuShell.isGranted())) {
+            // 受限目录里的文件普通 API 读不到：用 Root / Shizuku 会话复制一份到应用缓存，再交给内置查看器/播放器
+            openRootFile(it);
+            return;
+        }
+        if (it.isSmb && !it.isDir && FileItem.isSupportedArchive(it.name)) {
+            // 局域网压缩包：不下载整包，直接在当前窗格内远程随机读取 zip 并在线解压
+            p.openArchive(it);
+            return;
+        }
+        if (!it.isSmb && FileItem.isArchiveName(it.name)) {
+            if (FileItem.isSupportedArchive(it.name)) {
+                // 点开压缩包 = 在当前窗格内进入压缩包预览（双栏时只占该窗格，不遮挡另一栏；九宫格模式用九宫格展示）
+                p.openArchive(it);
+                return;
+            }
+            new AlertDialog.Builder(this)
+                    .setTitle(it.name)
+                    .setItems(new String[]{"解压…", "用其他应用打开"}, new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface d, int which) {
+                            if (which == 0) extractDialog(p, it, null);
+                            else openLocalFile(new File(it.path));
+                        }
+                    })
+                    .show();
+            return;
+        }
+        if (!it.isDir && !it.isServerNode && !it.isShareNode && (it.kind == FileItem.KIND_IMAGE || Pane.isImageName(it.name))) {
+            // 图片：用应用内图片查看器打开，可左右滑动 / 点左右箭头切换同文件夹的其他图片
+            openImageViewer(p, it);
+            return;
+        }
+        if (!it.isDir && !it.isServerNode && !it.isShareNode && (it.kind == FileItem.KIND_VIDEO || isSmbVideoName(it.name))) {
+            // 视频：统一用内置播放器，带同文件夹播放列表（本地直接播放，SMB 走本机 Range 代理边下边播）
+            openVideoPlayer(p, it);
+            return;
+        }
+        if (!it.isDir && !it.isServerNode && !it.isShareNode && (it.kind == FileItem.KIND_AUDIO || isAudioName(it.name))) {
+            // 音频：内置音频播放器，带同文件夹播放列表（SMB 同样走本机 HTTP 代理边下边播）
+            openAudioPlayer(p, it);
+            return;
+        }
+        if (!it.isDir && !it.isServerNode && !it.isShareNode && !it.isSmb) {
+            // 内置文档/网页/PDF 查看器优先；不支持的类型再交给系统「用其他应用打开」
+            File localFile = new File(it.path);
+            if (openBuiltInFile(localFile, it.name)) return;
+            openLocalFile(localFile);
+            return;
+        }
+        if (it.isSmb) {
+            final FileItem item = it;
+            taskResultFile = null;
+            runTask("正在下载 " + it.name, true, "已下载", new Task() {
+                @Override
+                public String run(ZipUtil.Progress prog) {
+                    taskResultFile = downloadRemoteFile(item, prog);
+                    return taskResultFile == null ? "下载失败，请检查网络连接" : null;
+                }
+            }, new Runnable() {
+                @Override
+                public void run() {
+                    if (taskResultFile != null) {
+                        if (!openBuiltInFile(taskResultFile, item.name)) openLocalFile(taskResultFile);
+                    }
+                }
+            });
+        } else {
+            openLocalFile(new File(it.path));
+        }
+    }
+
+    private boolean needsRootRead(String path) {
+        if (path == null) return false;
+        File f = new File(path);
+        if (!f.exists() || !f.canRead()) return true;
+        // Android/data、Android/obb 在分区存储下即使 exists/canRead 偶尔返回成功，也仍需特权身份读取
+        String p = path;
+        return p.startsWith("/storage/emulated/0/Android/data")
+                || p.startsWith("/storage/emulated/0/Android/obb")
+                || p.startsWith("/data/")
+                || p.startsWith("/system/");
+    }
+
+    /** 通过 Root 或 Shizuku 会话读取受限文件到缓存并打开 */
+    private void openRootFile(final FileItem it) {
+        final boolean useRoot = RootShell.isGranted();
+        Ui.toast(this, (useRoot ? "正在通过 Root 读取 " : "正在通过 Shizuku 读取 ") + it.name + " …");
+        bg.execute(new Runnable() {
+            @Override
+            public void run() {
+                File cacheDir = new File(getCacheDir(), "rootview");
+                if (!cacheDir.exists()) cacheDir.mkdirs();
+                String safe = it.name == null ? "root_file" : it.name.replace('/', '_').replace('\0', '_');
+                final File dest = new File(cacheDir, safe);
+                final boolean ok = useRoot ? RootShell.copyFileTo(it.path, dest) : ShizukuShell.copyFileTo(it.path, dest);
+                final String displayName = it.name;
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!ok || !dest.exists()) {
+                            Ui.toast(MainActivity.this, (useRoot ? "Root 读取失败，请确认临时 Root 仍已授权" : "Shizuku 读取失败，请确认 Shizuku 服务运行且已授权"));
+                            return;
+                        }
+                        openRootCachedFile(dest, displayName);
+                    }
+                });
+            }
+        });
+    }
+
+    /** 打开通过 Root 复制出来的缓存文件（单个文件，不带受限目录的同目录播放列表） */
+    private void openRootCachedFile(File f, String name) {
+        if (f == null || !f.exists()) return;
+        String displayName = (name == null || name.isEmpty()) ? f.getName() : name;
+        int kind = FileItem.kindForName(displayName);
+        try {
+            ArrayList<String> urls = new ArrayList<>();
+            ArrayList<String> titles = new ArrayList<>();
+            urls.add(f.getAbsolutePath());
+            titles.add(displayName);
+            if (kind == FileItem.KIND_IMAGE || Pane.isImageName(displayName)) {
+                Intent vi = new Intent(this, ImageViewerActivity.class);
+                vi.putStringArrayListExtra("urls", urls);
+                vi.putStringArrayListExtra("titles", titles);
+                vi.putExtra("index", 0);
+                startActivity(vi);
+                return;
+            }
+            if (kind == FileItem.KIND_VIDEO || isSmbVideoName(displayName)) {
+                Intent vi = new Intent(this, VideoPlayerActivity.class);
+                vi.putStringArrayListExtra("urls", urls);
+                vi.putStringArrayListExtra("titles", titles);
+                vi.putExtra("index", 0);
+                vi.putExtra("url", urls.get(0));
+                vi.putExtra("title", displayName);
+                startActivity(vi);
+                return;
+            }
+            if (kind == FileItem.KIND_AUDIO || isAudioName(displayName)) {
+                Intent ai = new Intent(this, AudioPlayerActivity.class);
+                ai.putStringArrayListExtra("urls", urls);
+                ai.putStringArrayListExtra("titles", titles);
+                ai.putExtra("index", 0);
+                ai.putExtra("url", urls.get(0));
+                ai.putExtra("title", displayName);
+                startActivity(ai);
+                return;
+            }
+        } catch (Throwable t) {
+            Ui.toast(this, "无法打开 Root 文件: " + t.getMessage());
+            return;
+        }
+        if (openBuiltInFile(f, displayName)) return;
+        openLocalFile(f);
+    }
+
+    /** 按后缀打开内置查看器：PDF / HTML·SVG / 文本·代码·Word；返回 true 表示已处理 */
+    private boolean openBuiltInFile(final File f, String displayName) {
+        if (f == null || !f.exists() || f.isDirectory()) return false;
+        String name = displayName == null || displayName.isEmpty() ? f.getName() : displayName;
+        String low = name.toLowerCase(Locale.ROOT);
+        try {
+            if (low.endsWith(".pdf")) {
+                Intent i = new Intent(this, PdfViewerActivity.class);
+                i.putExtra("path", f.getAbsolutePath());
+                i.putExtra("title", name);
+                startActivity(i);
+                return true;
+            }
+            if (isWebName(low)) {
+                Intent i = new Intent(this, WebViewActivity.class);
+                i.putExtra("path", f.getAbsolutePath());
+                i.putExtra("title", name);
+                startActivity(i);
+                return true;
+            }
+            if (low.endsWith(".docx") || Pane.isTextName(low)) {
+                Intent i = new Intent(this, TextViewerActivity.class);
+                i.putExtra("path", f.getAbsolutePath());
+                i.putExtra("title", name);
+                startActivity(i);
+                return true;
+            }
+        } catch (Throwable t) {
+            Ui.toast(this, "无法打开查看器: " + t.getMessage());
+            return true;
+        }
+        return false;
+    }
+
+    static boolean isWebName(String name) {
+        String n = name == null ? "" : name.toLowerCase(Locale.ROOT);
+        return n.endsWith(".html") || n.endsWith(".htm") || n.endsWith(".xhtml") || n.endsWith(".svg");
+    }
+
+    static boolean isAudioName(String name) {
+        String n = name == null ? "" : name.toLowerCase(Locale.ROOT);
+        return n.endsWith(".mp3") || n.endsWith(".wav") || n.endsWith(".flac") || n.endsWith(".ogg")
+                || n.endsWith(".oga") || n.endsWith(".opus") || n.endsWith(".aac") || n.endsWith(".m4a")
+                || n.endsWith(".m4b") || n.endsWith(".wma") || n.endsWith(".ape") || n.endsWith(".amr")
+                || n.endsWith(".mid") || n.endsWith(".midi");
+    }
+
+    /** 收集当前窗格里和 it 同类型（视频/图片）的条目，组成同文件夹播放列表 */
+    private void collectMediaList(Pane p, FileItem it, int kind, ArrayList<String> urls, ArrayList<String> titles) {
+        urls.clear();
+        titles.clear();
+        List<FileItem> items = (p != null && p.adapter != null) ? p.adapter.items : null;
+        boolean smb = it.isSmb;
+        if (items != null) {
+            for (FileItem f : items) {
+                if (f == null || f.isDir || f.isServerNode || f.isShareNode) continue;
+                if (f.isSmb != smb) continue;
+                boolean match;
+                if (kind == FileItem.KIND_IMAGE) {
+                    match = f.kind == FileItem.KIND_IMAGE || Pane.isImageName(f.name);
+                } else if (kind == FileItem.KIND_AUDIO) {
+                    match = f.kind == FileItem.KIND_AUDIO || isAudioName(f.name);
+                } else {
+                    match = f.kind == FileItem.KIND_VIDEO || isSmbVideoName(f.name);
+                }
+                if (!match) continue;
+                String u;
+                if (smb) {
+                    if (f.serverId == null || f.share == null || f.path == null) continue;
+                    u = SmbHttpProxy.urlFor(f.serverId, f.share, f.path, f.size);
+                    if (u == null) continue;
+                } else {
+                    if (f.path == null) continue;
+                    u = f.path;
+                }
+                urls.add(u);
+                titles.add(f.name);
+            }
+        }
+        // 理论上点的那一项一定在列表里；万一不在（列表刚好刷新过）也至少把它自己加进去
+        if (!urls.contains(mediaUrlFor(it))) {
+            String u = mediaUrlFor(it);
+            if (u != null) {
+                urls.add(0, u);
+                titles.add(0, it.name);
+            }
+        }
+    }
+
+    private String mediaUrlFor(FileItem it) {
+        if (it == null) return null;
+        if (it.isSmb) {
+            if (it.serverId == null || it.share == null || it.path == null) return null;
+            return SmbHttpProxy.urlFor(it.serverId, it.share, it.path, it.size);
+        }
+        return it.path;
+    }
+
+    private void openVideoPlayer(Pane p, FileItem it) {
+        ArrayList<String> urls = new ArrayList<>();
+        ArrayList<String> titles = new ArrayList<>();
+        collectMediaList(p, it, FileItem.KIND_VIDEO, urls, titles);
+        String self = mediaUrlFor(it);
+        int index = urls.indexOf(self);
+        if (index < 0 || urls.isEmpty()) {
+            if (self == null) {
+                Ui.toast(this, "内置播放器启动失败");
+                return;
+            }
+            urls.clear();
+            titles.clear();
+            urls.add(self);
+            titles.add(it.name);
+            index = 0;
+        }
+        try {
+            Intent vi = new Intent(this, VideoPlayerActivity.class);
+            vi.putStringArrayListExtra("urls", urls);
+            vi.putStringArrayListExtra("titles", titles);
+            vi.putExtra("index", index);
+            vi.putExtra("url", urls.get(index));
+            vi.putExtra("title", titles.get(index));
+            startActivity(vi);
+        } catch (Throwable t) {
+            Ui.toast(this, "无法打开播放器: " + t.getMessage());
+        }
+    }
+
+    private void openAudioPlayer(Pane p, FileItem it) {
+        ArrayList<String> urls = new ArrayList<>();
+        ArrayList<String> titles = new ArrayList<>();
+        collectMediaList(p, it, FileItem.KIND_AUDIO, urls, titles);
+        String self = mediaUrlFor(it);
+        int index = urls.indexOf(self);
+        if (index < 0 || urls.isEmpty()) {
+            if (self == null) {
+                Ui.toast(this, "内置音频播放器启动失败");
+                return;
+            }
+            urls.clear();
+            titles.clear();
+            urls.add(self);
+            titles.add(it.name);
+            index = 0;
+        }
+        try {
+            Intent ai = new Intent(this, AudioPlayerActivity.class);
+            ai.putStringArrayListExtra("urls", urls);
+            ai.putStringArrayListExtra("titles", titles);
+            ai.putExtra("index", index);
+            ai.putExtra("url", urls.get(index));
+            ai.putExtra("title", titles.get(index));
+            startActivity(ai);
+        } catch (Throwable t) {
+            Ui.toast(this, "无法打开音频播放器: " + t.getMessage());
+        }
+    }
+
+    private void openImageViewer(Pane p, FileItem it) {
+        ArrayList<String> urls = new ArrayList<>();
+        ArrayList<String> titles = new ArrayList<>();
+        collectMediaList(p, it, FileItem.KIND_IMAGE, urls, titles);
+        String self = mediaUrlFor(it);
+        int index = urls.indexOf(self);
+        if (index < 0 || urls.isEmpty()) {
+            if (self == null) {
+                Ui.toast(this, "无法打开图片");
+                return;
+            }
+            urls.clear();
+            titles.clear();
+            urls.add(self);
+            titles.add(it.name);
+            index = 0;
+        }
+        try {
+            Intent vi = new Intent(this, ImageViewerActivity.class);
+            vi.putStringArrayListExtra("urls", urls);
+            vi.putStringArrayListExtra("titles", titles);
+            vi.putExtra("index", index);
+            startActivity(vi);
+        } catch (Throwable t) {
+            Ui.toast(this, "无法打开图片: " + t.getMessage());
+        }
+    }
+
+    static boolean isSmbVideoName(String name) {
+        String n = name.toLowerCase(java.util.Locale.ROOT);
+        return n.endsWith(".mp4") || n.endsWith(".m4v") || n.endsWith(".mkv") || n.endsWith(".webm")
+                || n.endsWith(".mov") || n.endsWith(".3gp") || n.endsWith(".ts") || n.endsWith(".avi")
+                || n.endsWith(".flv") || n.endsWith(".wmv") || n.endsWith(".mpg") || n.endsWith(".mpeg")
+                || n.endsWith(".rmvb") || n.endsWith(".rm");
+    }
+
+    /** 点击文档/未知文件以及「用其他应用打开」：明确弹出系统应用选择器，不再静默没反应 */
+    private void openLocalFile(final File f) {
+        if (f == null || !f.exists()) {
+            Ui.toast(this, "文件不存在");
+            return;
+        }
+        if (f.isDirectory()) {
+            Ui.toast(this, "这是一个文件夹");
+            return;
+        }
+        try {
+            Uri uri = MiniProvider.uriFor(f);
+            String mime = getContentResolver().getType(uri);
+            if (mime == null || mime.isEmpty()) mime = "*/*";
+            Intent view = new Intent(Intent.ACTION_VIEW);
+            view.setDataAndType(uri, mime);
+            view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            List<ResolveInfo> handlers = getPackageManager().queryIntentActivities(view, PackageManager.MATCH_DEFAULT_ONLY);
+            if (handlers == null || handlers.isEmpty()) {
+                if (!"*/*".equals(mime)) {
+                    view.setDataAndType(uri, "*/*");
+                    handlers = getPackageManager().queryIntentActivities(view, PackageManager.MATCH_DEFAULT_ONLY);
+                }
+            }
+            if (handlers == null || handlers.isEmpty()) {
+                new AlertDialog.Builder(this)
+                        .setTitle("无法打开此文件")
+                        .setMessage("没有找到可以打开「" + f.getName() + "」的应用。\n可以安装支持该格式的应用后再试。")
+                        .setPositiveButton("知道了", null)
+                        .show();
+                return;
+            }
+            Intent chooser = Intent.createChooser(view, "用其他应用打开「" + f.getName() + "」");
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(chooser);
+        } catch (android.content.ActivityNotFoundException e) {
+            Ui.toast(this, "没有可打开此类型文件的应用");
+        } catch (Throwable t) {
+            Ui.toast(this, "打开失败: " + t.getMessage());
+        }
+    }
+
+    // ==================== 新建 / 排序 / 搜索 ====================
+
+    private void newMenu(View anchor) {
+        final List<String> labels = new ArrayList<>();
+        labels.add("新建文件夹");
+        labels.add("新建文件");
+        Ui.showMenu(this, anchor, labels, -1, new Ui.MenuPick() {
+            @Override
+            public void onPick(int which) {
+                if (which == 0) {
+                    inputDialog("新建文件夹", "", new OnInput() {
+                        @Override
+                        public void onInput(String name) {
+                            createNew(name, false, "");
+                        }
+                    });
+                } else {
+                    showNewFileDialog();
+                }
+            }
+        });
+    }
+
+    /** 中间弹出新建文件窗口：文件名 + 格式选择 + 内容编辑 / 模板 */
+    private void showNewFileDialog() {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        final LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(Ui.dp(this, 16), Ui.dp(this, 14), Ui.dp(this, 16), Ui.dp(this, 14));
+        box.setBackground(Ui.roundBg(Ui.COLOR_BG, Ui.COLOR_DIVIDER, 0, this));
+
+        // 标题行
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(this);
+        title.setText("新建文件");
+        title.setTextSize(15f);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextColor(Ui.COLOR_TEXT);
+        titleRow.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView closeX = new TextView(this);
+        closeX.setText("×");
+        closeX.setTextSize(18f);
+        closeX.setTextColor(Ui.COLOR_SUB);
+        closeX.setGravity(Gravity.CENTER);
+        closeX.setPadding(Ui.dp(this, 8), Ui.dp(this, 2), Ui.dp(this, 4), Ui.dp(this, 2));
+        closeX.setClickable(true);
+        closeX.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dlg.dismiss();
+            }
+        });
+        titleRow.addView(closeX);
+        box.addView(titleRow);
+        box.addView(new TextView(this), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 6)));
+
+        // 文件名
+        box.addView(makeDialogLabel("文件名"));
+        final EditText nameEt = new EditText(this);
+        nameEt.setSingleLine(true);
+        nameEt.setTextSize(13f);
+        nameEt.setTextColor(Ui.COLOR_TEXT);
+        nameEt.setHintTextColor(Ui.COLOR_SUB);
+        nameEt.setHint("输入文件名（可省略扩展名）");
+        nameEt.setPadding(Ui.dp(this, 9), Ui.dp(this, 8), Ui.dp(this, 9), Ui.dp(this, 8));
+        nameEt.setBackground(Ui.roundBg(Ui.COLOR_BG, Ui.COLOR_DIVIDER, 0, this));
+        box.addView(nameEt, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // 文件格式
+        TextView fmtLabel = makeDialogLabel("文件格式");
+        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        flp.topMargin = Ui.dp(this, 10);
+        box.addView(fmtLabel, flp);
+        final String[] fmtNames = {"TXT 文本", "Markdown", "JSON", "HTML", "XML", "CSV 表格", "Python", "Java", "JavaScript", "CSS", "Shell", "空白文件"};
+        final String[] fmtExts = {".txt", ".md", ".json", ".html", ".xml", ".csv", ".py", ".java", ".js", ".css", ".sh", ""};
+        final String[] fmtHints = {"可输入文本内容", "可输入 Markdown 内容", "例如：{\n  \"key\": \"value\"\n}", "可输入 HTML 代码", "可输入 XML 内容", "例如：列1,列2,列3", "可输入 Python 代码", "可输入 Java 代码", "可输入 JavaScript 代码", "可输入 CSS 样式", "可输入 Shell 脚本", "创建一个空文件"};
+        final String[] fmtTemplates = {
+                "",
+                "# 标题\n\n",
+                "{\n  \"name\": \"示例\"\n}\n",
+                "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n  <meta charset=\"UTF-8\">\n  <title>新建页面</title>\n</head>\n<body>\n\n</body>\n</html>\n",
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<root>\n\n</root>\n",
+                "列1,列2,列3\n",
+                "# -*- coding: utf-8 -*-\n\n",
+                "public class Main {\n    public static void main(String[] args) {\n        \n    }\n}\n",
+                "// JavaScript\n",
+                "/* CSS */\n",
+                "#!/bin/sh\n\n",
+                ""
+        };
+        final TextView[] chipViews = new TextView[fmtNames.length];
+        final int[] picked = {0};
+        LinearLayout fmtWrap = new LinearLayout(this);
+        fmtWrap.setOrientation(LinearLayout.VERTICAL);
+        for (int row = 0; row < 4; row++) {
+            LinearLayout line = new LinearLayout(this);
+            line.setOrientation(LinearLayout.HORIZONTAL);
+            for (int col = 0; col < 3; col++) {
+                final int idx = row * 3 + col;
+                if (idx >= fmtNames.length) break;
+                TextView chip = new TextView(this);
+                chip.setText(fmtNames[idx]);
+                chip.setTextSize(11.5f);
+                chip.setGravity(Gravity.CENTER);
+                chip.setSingleLine(true);
+                chip.setClickable(true);
+                chip.setPadding(Ui.dp(this, 4), Ui.dp(this, 7), Ui.dp(this, 4), Ui.dp(this, 7));
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                clp.leftMargin = Ui.dp(this, 2);
+                clp.rightMargin = Ui.dp(this, 2);
+                clp.topMargin = Ui.dp(this, 2);
+                clp.bottomMargin = Ui.dp(this, 2);
+                chip.setLayoutParams(clp);
+                chipViews[idx] = chip;
+                line.addView(chip);
+            }
+            fmtWrap.addView(line, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+        box.addView(fmtWrap, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // 文件内容
+        LinearLayout contentHead = new LinearLayout(this);
+        contentHead.setOrientation(LinearLayout.HORIZONTAL);
+        contentHead.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams chlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        chlp.topMargin = Ui.dp(this, 8);
+        TextView contentLabel = makeDialogLabel("文件内容（可留空）");
+        contentHead.addView(contentLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView templateBtn = new TextView(this);
+        templateBtn.setText("填入模板");
+        templateBtn.setTextSize(11.5f);
+        templateBtn.setTextColor(Ui.COLOR_PRIMARY);
+        templateBtn.setPadding(Ui.dp(this, 8), Ui.dp(this, 3), Ui.dp(this, 2), Ui.dp(this, 3));
+        templateBtn.setClickable(true);
+        contentHead.addView(templateBtn);
+        box.addView(contentHead, chlp);
+
+        final EditText contentEt = new EditText(this);
+        contentEt.setTextSize(12.5f);
+        contentEt.setTextColor(Ui.COLOR_TEXT);
+        contentEt.setHintTextColor(Ui.COLOR_SUB);
+        contentEt.setGravity(Gravity.TOP | Gravity.START);
+        contentEt.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        contentEt.setMinLines(4);
+        contentEt.setMaxLines(6);
+        contentEt.setPadding(Ui.dp(this, 9), Ui.dp(this, 8), Ui.dp(this, 9), Ui.dp(this, 8));
+        contentEt.setBackground(Ui.roundBg(Ui.COLOR_BG, Ui.COLOR_DIVIDER, 0, this));
+        box.addView(contentEt, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final Runnable refreshChips = new Runnable() {
+            @Override
+            public void run() {
+                for (int i = 0; i < chipViews.length; i++) {
+                    boolean sel = i == picked[0];
+                    chipViews[i].setTextColor(sel ? Ui.COLOR_PRIMARY : Ui.COLOR_TEXT);
+                    chipViews[i].setTypeface(sel ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+                    chipViews[i].setBackground(Ui.roundBg(sel ? Ui.COLOR_SELECT : Ui.COLOR_BG,
+                            sel ? Ui.COLOR_PRIMARY : Ui.COLOR_DIVIDER, 0, MainActivity.this));
+                }
+                contentEt.setHint(fmtHints[picked[0]]);
+            }
+        };
+        for (int i = 0; i < chipViews.length; i++) {
+            final int idx = i;
+            chipViews[i].setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    picked[0] = idx;
+                    refreshChips.run();
+                }
+            });
+        }
+        refreshChips.run();
+        templateBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String tpl = fmtTemplates[picked[0]];
+                if (tpl == null || tpl.isEmpty()) {
+                    Ui.toast(MainActivity.this, "该格式没有预设模板，可直接在下方输入内容");
+                    return;
+                }
+                contentEt.setText(tpl);
+                contentEt.setSelection(contentEt.getText().length());
+            }
+        });
+
+        // 底部按钮
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams brlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        brlp.topMargin = Ui.dp(this, 12);
+        TextView cancel = new TextView(this);
+        cancel.setText("取消");
+        cancel.setTextSize(13f);
+        cancel.setTextColor(Ui.COLOR_TEXT);
+        cancel.setGravity(Gravity.CENTER);
+        cancel.setPadding(0, Ui.dp(this, 10), 0, Ui.dp(this, 10));
+        cancel.setBackground(Ui.roundBg(Ui.COLOR_BG, Ui.COLOR_DIVIDER, 0, this));
+        cancel.setClickable(true);
+        cancel.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dlg.dismiss();
+            }
+        });
+        LinearLayout.LayoutParams clp2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        clp2.rightMargin = Ui.dp(this, 4);
+        btnRow.addView(cancel, clp2);
+        TextView create = new TextView(this);
+        create.setText("创建");
+        create.setTextSize(13f);
+        create.setTypeface(Typeface.DEFAULT_BOLD);
+        create.setTextColor(0xFFFFFFFF);
+        create.setGravity(Gravity.CENTER);
+        create.setPadding(0, Ui.dp(this, 10), 0, Ui.dp(this, 10));
+        create.setBackground(Ui.roundBg(Ui.COLOR_PRIMARY, Ui.COLOR_PRIMARY, 0, this));
+        create.setClickable(true);
+        create.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String name = nameEt.getText().toString().trim();
+                if (name.isEmpty()) {
+                    Ui.toast(MainActivity.this, "请输入文件名");
+                    return;
+                }
+                String ext = fmtExts[picked[0]];
+                if (!ext.isEmpty()) {
+                    int slash = Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\'));
+                    String base = slash >= 0 ? name.substring(slash + 1) : name;
+                    if (base.lastIndexOf('.') < 0) name = name + ext;
+                }
+                dlg.dismiss();
+                createNew(name, true, contentEt.getText().toString());
+            }
+        });
+        LinearLayout.LayoutParams clp3 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        clp3.leftMargin = Ui.dp(this, 4);
+        btnRow.addView(create, clp3);
+        box.addView(btnRow, brlp);
+
+        dlg.setContentView(box);
+        dlg.setCanceledOnTouchOutside(true);
+        dlg.show();
+        try {
+            Window win = dlg.getWindow();
+            if (win != null) {
+                win.setBackgroundDrawable(new ColorDrawable(0x00000000));
+                win.setGravity(Gravity.CENTER);
+                win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
+                int w = (int) (getResources().getDisplayMetrics().widthPixels * 0.92f);
+                win.setLayout(w, ViewGroup.LayoutParams.WRAP_CONTENT);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private TextView makeDialogLabel(String text) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(12f);
+        tv.setTextColor(Ui.COLOR_SUB);
+        tv.setPadding(Ui.dp(this, 2), Ui.dp(this, 4), Ui.dp(this, 2), Ui.dp(this, 4));
+        return tv;
+    }
+
+    private void createNew(final String name, final boolean isFile, final String content) {
+        if (name == null || name.trim().isEmpty()) return;
+        if (name.contains("/") || name.contains("\\")) {
+            Ui.toast(this, "名称不能包含 / 或 \\");
+            return;
+        }
+        final String n = name.trim();
+        final Location loc = active.loc;
+        if (loc.type == Location.LOCAL) {
+            runTask("新建", false, "已创建 " + n, new Task() {
+                @Override
+                public String run(ZipUtil.Progress p) {
+                    try {
+                        File f = new File(loc.path, n);
+                        File dir = new File(loc.path);
+                        boolean directWritable = dir.exists() && dir.isDirectory() && dir.canWrite();
+                        if ((!directWritable || needsRootRead(loc.path)) && ShizukuShell.isGranted()) {
+                            if (isFile) {
+                                byte[] bytes = content == null ? new byte[0] : content.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                                return ShizukuShell.writeFile(f.getAbsolutePath(), bytes);
+                            }
+                            return ShizukuShell.mkdir(f.getAbsolutePath());
+                        }
+                        if (f.exists()) return "已存在同名文件/文件夹";
+                        if (isFile) {
+                            FileOutputStream fo = new FileOutputStream(f);
+                            try {
+                                if (content != null && !content.isEmpty()) fo.write(content.getBytes("UTF-8"));
+                            } finally {
+                                try { fo.close(); } catch (Throwable ignored) {}
+                            }
+                            return null;
+                        }
+                        boolean ok = f.mkdir();
+                        return ok ? null : "创建失败";
+                    } catch (Exception e) {
+                        if (ShizukuShell.isGranted()) {
+                            File f = new File(loc.path, n);
+                            if (isFile) {
+                                byte[] bytes = content == null ? new byte[0] : content.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                                return ShizukuShell.writeFile(f.getAbsolutePath(), bytes);
+                            }
+                            return ShizukuShell.mkdir(f.getAbsolutePath());
+                        }
+                        return "创建失败: " + e.getMessage();
+                    }
+                }
+            }, new Runnable() {
+                @Override
+                public void run() {
+                    reloadPanes();
+                }
+            });
+        } else if (loc.type == Location.SMB_SHARE && loc.netProto > 0) {
+            final NetManager.Server s = NetManager.find(loc.serverId);
+            if (s == null) return;
+            runTask("新建", false, "已创建 " + n, new Task() {
+                @Override
+                public String run(ZipUtil.Progress p) {
+                    try {
+                        String rel = Location.norm(loc.path) + n + (isFile ? "" : "/");
+                        if (isFile) {
+                            File tmp = new File(getCacheDir(), "newfile.tmp");
+                            if (tmp.exists()) tmp.delete();
+                            tmp.getParentFile().mkdirs();
+                            FileOutputStream fo = new FileOutputStream(tmp);
+                            try {
+                                if (content != null && !content.isEmpty()) fo.write(content.getBytes("UTF-8"));
+                            } finally {
+                                try { fo.close(); } catch (Throwable ignored) {}
+                            }
+                            try {
+                                NetManager.uploadFile(s, tmp, rel, null);
+                            } finally {
+                                try { tmp.delete(); } catch (Throwable ignored) {}
+                            }
+                        } else {
+                            NetManager.mkdir(s, rel);
+                        }
+                        return null;
+                    } catch (Exception e) {
+                        return "创建失败: " + e.getMessage();
+                    }
+                }
+            }, new Runnable() {
+                @Override
+                public void run() {
+                    reloadPanes();
+                }
+            });
+        } else if (loc.type == Location.SMB_SHARE) {
+            final SmbManager.Server s = SmbManager.find(loc.serverId);
+            if (s == null) return;
+            runTask("新建", false, "已创建 " + n, new Task() {
+                @Override
+                public String run(ZipUtil.Progress p) {
+                    try {
+                        String rel = Location.norm(loc.path) + n;
+                        if (isFile) {
+                            SmbFile f = SmbManager.file(s, loc.share, rel);
+                            if (f.exists()) return "已存在同名文件";
+                            OutputStream os = f.getOutputStream();
+                            try {
+                                if (content != null && !content.isEmpty()) os.write(content.getBytes("UTF-8"));
+                            } finally {
+                                try { os.close(); } catch (Throwable ignored) {}
+                            }
+                        } else {
+                            SmbFile d = SmbManager.dir(s, loc.share, rel + "/");
+                            if (d.exists()) return "已存在同名文件夹";
+                            d.mkdir();
+                        }
+                        return null;
+                    } catch (Exception e) {
+                        return "创建失败: " + e.getMessage();
+                    }
+                }
+            }, new Runnable() {
+                @Override
+                public void run() {
+                    reloadPanes();
+                }
+            });
+        } else {
+            Ui.toast(this, "请先进入一个本地或 SMB 共享文件夹");
+        }
+    }
+
+    /** 排序：右侧二级面板 */
+    private void sortDialog(View anchor) {
+        openSortSub();
+    }
+
+    private void openSortSub() {
+        openRightSub(SUB_SORT, new PanelFill() {
+            @Override
+            public void fill(LinearLayout panel) {
+                fillSortPanel(panel);
+            }
+        });
+    }
+
+    private void fillSortPanel(final LinearLayout panel) {
+        String where = (active != null && active.loc != null) ? active.loc.title() : "";
+        addSubHeader(panel, "排序", "当前窗格：" + where, new Runnable() {
+            @Override
+            public void run() {
+                hideRightSub();
+            }
+        });
+        ScrollView sv = new ScrollView(this);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(Ui.dp(this, 10), Ui.dp(this, 4), Ui.dp(this, 10), Ui.dp(this, 18));
+        sv.addView(content, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        panel.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        addDrawerSection(content, "排序方式");
+        final String[] labels = {"名称 升序", "名称 降序", "大小 升序", "大小 降序", "时间 升序", "时间 降序", "类型 升序", "类型 降序"};
+        for (int i = 0; i < labels.length; i++) {
+            final int which = i;
+            addDrawerItemAngular(content, labels[i], active != null && active.sortMode == i, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (active == null) return;
+                    active.sortMode = which;
+                    active.sort(active.adapter.items, which);
+                    active.adapter.notifyDataSetChanged();
+                    active.refreshBigCard();
+                    hideAllPanels();
+                }
+            });
+        }
+    }
+
+    /** 搜索：右侧二级面板 */
+    private void searchDialog() {
+        openSearchSub();
+    }
+
+    private void openSearchSub() {
+        openRightSub(SUB_SEARCH, new PanelFill() {
+            @Override
+            public void fill(LinearLayout panel) {
+                fillSearchPanel(panel);
+            }
+        });
+    }
+
+    private void fillSearchPanel(final LinearLayout panel) {
+        String where = (active != null && active.loc != null) ? active.loc.title() : "";
+        addSubHeader(panel, "搜索当前目录", where, new Runnable() {
+            @Override
+            public void run() {
+                hideRightSub();
+            }
+        });
+        ScrollView sv = new ScrollView(this);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(Ui.dp(this, 12), Ui.dp(this, 6), Ui.dp(this, 12), Ui.dp(this, 22));
+        sv.addView(content, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        panel.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        final EditText input = new EditText(this);
+        input.setHint("输入文件名关键词");
+        input.setText(lastSearchQuery == null ? "" : lastSearchQuery);
+        input.setSingleLine(true);
+        input.setTextSize(13f);
+        input.setTextColor(Ui.COLOR_TEXT);
+        input.setHintTextColor(Ui.COLOR_SUB);
+        input.setInputType(InputType.TYPE_CLASS_TEXT);
+        input.setPadding(Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10));
+        input.setBackground(Ui.roundBg(Ui.dark ? 0xFF121418 : 0xFFFFFFFF, Ui.COLOR_DIVIDER, 0, this));
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ilp.topMargin = Ui.dp(this, 6);
+        content.addView(input, ilp);
+        searchInput = input;
+
+        addPanelButton(content, "开始搜索", true, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String kw = input.getText().toString().trim();
+                if (kw.isEmpty()) {
+                    Ui.toast(MainActivity.this, "请输入要搜索的关键词");
+                    return;
+                }
+                lastSearchQuery = kw;
+                doSearch(kw);
+            }
+        });
+
+        addDrawerSection(content, "搜索结果");
+        LinearLayout results = new LinearLayout(this);
+        results.setOrientation(LinearLayout.VERTICAL);
+        results.addView(subNote("输入关键词后点「开始搜索」，结果会直接列在这里"));
+        content.addView(results, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        searchResultsBox = results;
+
+        input.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    input.requestFocus();
+                    android.view.inputmethod.InputMethodManager imm =
+                            (android.view.inputmethod.InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                    if (imm != null) imm.showSoftInput(input, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    private void doSearch(final String kw) {
+        final Location loc = active == null ? null : active.loc;
+        final LinearLayout results = searchResultsBox;
+        if (results == null || loc == null) return;
+        results.removeAllViews();
+        results.addView(subNote("正在搜索 \"" + kw + "\" …"));
+
+        final String lower = kw.toLowerCase(Locale.ROOT);
+        bg.execute(new Runnable() {
+            @Override
+            public void run() {
+                final List<FileItem> found = new ArrayList<>();
+                String err = null;
+                try {
+                    if (loc.type == Location.LOCAL) {
+                        searchLocal(new File(loc.path), lower, found, 0);
+                    } else if (loc.type == Location.SMB_SHARE && loc.netProto > 0) {
+                        NetManager.Server s = NetManager.find(loc.serverId);
+                        if (s != null) searchNet(s, loc.path, lower, found, 0);
+                    } else if (loc.type == Location.SMB_SHARE) {
+                        SmbManager.Server s = SmbManager.find(loc.serverId);
+                        if (s != null) searchSmb(s, loc.share, loc.path, lower, found, 0);
+                    } else {
+                        err = "请进入具体文件夹后再搜索";
+                    }
+                } catch (Throwable t) {
+                    err = t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
+                }
+                final String ferr = err;
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (isFinishing()) return;
+                        if (!rightSubOpen || !SUB_SEARCH.equals(rightSubKind) || searchResultsBox != results) return;
+                        results.removeAllViews();
+                        if (ferr != null) {
+                            results.addView(subNote(ferr));
+                            return;
+                        }
+                        if (found.isEmpty()) {
+                            results.addView(subNote("没有找到匹配项"));
+                            return;
+                        }
+                        results.addView(subNote("找到 " + found.size() + " 项（最多显示 300 项），点击结果跳转"));
+                        for (int i = 0; i < found.size(); i++) {
+                            final FileItem f = found.get(i);
+                            String label = (f.isDir ? "📁 " : "📄 ") + f.name + "  ·  " + parentOf(f);
+                            addDrawerItemAngular(results, label, false, new View.OnClickListener() {
+                                @Override
+                                public void onClick(View v) {
+                                    hideAllPanels();
+                                    gotoParentOf(f);
+                                }
+                            });
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private void searchLocal(File dir, String lower, List<FileItem> out, int depth) {
+        if (depth > 12 || out.size() >= 300) return;
+        File[] arr = dir.listFiles();
+        if (arr == null) return;
+        for (File f : arr) {
+            if (out.size() >= 300) return;
+            boolean hidden = f.getName().startsWith(".");
+            if (hidden && !Ui.showHiddenFiles) continue;
+            if (f.getName().toLowerCase(Locale.ROOT).contains(lower)) out.add(FileItem.local(f));
+            if (f.isDirectory()) searchLocal(f, lower, out, depth + 1);
+        }
+    }
+
+    private void searchSmb(SmbManager.Server s, String share, String rel, String lower, List<FileItem> out, int depth) throws Exception {
+        if (depth > 4 || out.size() >= 300) return;
+        List<FileItem> children = SmbManager.list(s, share, rel);
+        for (FileItem f : children) {
+            if (out.size() >= 300) return;
+            if (!Ui.showHiddenFiles && f.name != null && f.name.startsWith(".")) continue;
+            if (f.name.toLowerCase(Locale.ROOT).contains(lower)) out.add(f);
+            if (f.isDir) searchSmb(s, share, f.path, lower, out, depth + 1);
+        }
+    }
+
+    private void searchNet(NetManager.Server s, String rel, String lower, List<FileItem> out, int depth) throws Exception {
+        if (depth > 5 || out.size() >= 300) return;
+        List<FileItem> children = NetManager.list(s, rel);
+        for (FileItem f : children) {
+            if (out.size() >= 300) return;
+            if (!Ui.showHiddenFiles && f.name != null && f.name.startsWith(".")) continue;
+            if (f.name.toLowerCase(Locale.ROOT).contains(lower)) out.add(f);
+            if (f.isDir) searchNet(s, f.path, lower, out, depth + 1);
+        }
+    }
+
+    private String parentOf(FileItem f) {
+        if (f.isNet()) {
+            String p = f.path;
+            if (!f.isDir && p.endsWith("/")) p = p.substring(0, p.length() - 1);
+            if (p.endsWith("/")) p = p.substring(0, p.length() - 1);
+            int i = p.lastIndexOf('/');
+            return i <= 0 ? "/" : p.substring(0, i + 1);
+        }
+        File parent = new File(f.path).getParentFile();
+        return parent == null ? "/" : parent.getAbsolutePath();
+    }
+
+    private void gotoParentOf(FileItem f) {
+        String parent = parentOf(f);
+        if (f.netProto > 0) {
+            active.setLocation(Location.netShare(f.netProto, f.serverId, f.share, parent));
+        } else if (f.isSmb) {
+            active.setLocation(Location.smbShare(f.serverId, f.share, parent));
+        } else {
+            active.setLocation(Location.local(parent));
+        }
+    }
+
+    // ==================== 复制 / 移动 / 粘贴 ====================
+
+    private void doCopyOrMove(boolean cut) {
+        final List<FileItem> sel = active.adapter.selectedItems();
+        if (sel.isEmpty()) {
+            Ui.toast(this, "请先选择要操作的项目");
+            return;
+        }
+        clipboard = new ArrayList<>(sel);
+        clipCut = cut;
+        active.adapter.clearSelection();
+        Ui.toast(this, "已" + (cut ? "剪切" : "复制") + " " + sel.size() + " 项，切到目标窗格目录后点「粘贴」");
+        refreshBottomBar();
+    }
+
+    private void doPaste() {
+        if (clipboard == null || clipboard.isEmpty()) return;
+        final List<FileItem> items = new ArrayList<>(clipboard);
+        final boolean cut = clipCut;
+        final Location dst = active.loc;
+        if (dst.type == Location.LOCAL) {
+            final File destDir = new File(dst.path);
+            if (!destDir.isDirectory()) {
+                Ui.toast(this, "目标不是文件夹");
+                return;
+            }
+            runTask("正在粘贴", false, "已粘贴 " + items.size() + " 项", new Task() {
+                @Override
+                public String run(ZipUtil.Progress p) {
+                    for (FileItem it : items) {
+                        String err = copyToLocal(it, destDir, p);
+                        if (err != null) return err;
+                        if (cut) {
+                            String e2 = deleteItem(it, p);
+                            if (e2 != null) return "已复制但删除源失败: " + e2;
+                        }
+                    }
+                    return null;
+                }
+            }, new Runnable() {
+                @Override
+                public void run() {
+                    clipboard = null;
+                    clipCut = false;
+                    reloadPanes();
+                }
+            });
+        } else if (dst.type == Location.SMB_SHARE && dst.netProto > 0) {
+            final NetManager.Server ds = NetManager.find(dst.serverId);
+            if (ds == null) {
+                Ui.toast(this, "找不到目标服务器配置");
+                return;
+            }
+            runTask("正在粘贴", false, "已粘贴 " + items.size() + " 项", new Task() {
+                @Override
+                public String run(ZipUtil.Progress p) {
+                    for (FileItem it : items) {
+                        String err;
+                        if (!it.isNet()) {
+                            err = copyLocalToNet(new File(it.path), ds, dst.path, p);
+                        } else {
+                            err = "暂不支持把网络文件直接粘贴到 FTP/WebDAV，请先复制到本地再上传";
+                        }
+                        if (err != null) return err;
+                        if (cut) {
+                            String e2 = deleteItem(it, p);
+                            if (e2 != null) return "已复制但删除源失败: " + e2;
+                        }
+                    }
+                    return null;
+                }
+            }, new Runnable() {
+                @Override
+                public void run() {
+                    clipboard = null;
+                    clipCut = false;
+                    reloadPanes();
+                }
+            });
+        } else if (dst.type == Location.SMB_SHARE) {
+            final SmbManager.Server ds = SmbManager.find(dst.serverId);
+            if (ds == null) return;
+            runTask("正在粘贴", false, "已粘贴 " + items.size() + " 项", new Task() {
+                @Override
+                public String run(ZipUtil.Progress p) {
+                    for (FileItem it : items) {
+                        String err = copyToSmb(it, ds, dst.share, dst.path, p);
+                        if (err != null) return err;
+                        if (cut) {
+                            String e2 = deleteItem(it, p);
+                            if (e2 != null) return "已复制但删除源失败: " + e2;
+                        }
+                    }
+                    return null;
+                }
+            }, new Runnable() {
+                @Override
+                public void run() {
+                    clipboard = null;
+                    clipCut = false;
+                    reloadPanes();
+                }
+            });
+        } else {
+            Ui.toast(this, "请进入本地文件夹或 SMB 共享文件夹后再粘贴");
+        }
+    }
+
+    private boolean canMoveToTrash(FileItem it) {
+        if (it == null) return false;
+        if (it.isSmb || it.netProto > 0 || it.archiveSource != null || it.isServerNode || it.isShareNode) return false;
+        if (it.path == null || it.path.isEmpty()) return false;
+        if (needsRootRead(it.path)) return false;
+        File f = new File(it.path);
+        if (!f.exists()) return false;
+        File trash = TrashBin.rootDir();
+        if (TrashBin.isSameOrChild(trash, f) || TrashBin.isSameOrChild(f, trash)) return false;
+        return true;
+    }
+
+    private void confirmDelete() {
+        final List<FileItem> sel = active.adapter.selectedItems();
+        if (sel.isEmpty()) return;
+        int toTrash = 0, permanent = 0;
+        for (FileItem it : sel) {
+            if (canMoveToTrash(it)) toTrash++;
+            else permanent++;
+        }
+        final int fTrash = toTrash;
+        final int fPerm = permanent;
+        String title;
+        String msg;
+        String positive;
+        if (fPerm == 0) {
+            title = "移入回收站";
+            msg = "确定将选中的 " + sel.size() + " 项移入回收站吗？\n可在左上角「☰ → 回收站」中恢复；超过保留天数（"
+                    + TrashBin.getKeepDays(this) + " 天）后自动永久删除。";
+            positive = "移入回收站";
+        } else if (fTrash == 0) {
+            title = "永久删除确认";
+            msg = "确定永久删除选中的 " + sel.size() + " 项吗？\n删除后无法恢复。";
+            positive = "永久删除";
+        } else {
+            title = "删除确认";
+            msg = "选中的 " + sel.size() + " 项中：\n• " + fTrash + " 项将移入回收站，可在左上角「☰ → 回收站」恢复\n• "
+                    + fPerm + " 项（网络位置或受限目录）会被永久删除，无法恢复\n确定继续吗？";
+            positive = "继续";
+        }
+        final String doneMsg = fPerm == 0 ? ("已移入回收站 " + fTrash + " 项")
+                : (fTrash == 0 ? ("已删除 " + fPerm + " 项") : ("已移入回收站 " + fTrash + " 项，永久删除 " + fPerm + " 项"));
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setMessage(msg)
+                .setPositiveButton(positive, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        runTask("正在删除", false, doneMsg, new Task() {
+                            @Override
+                            public String run(ZipUtil.Progress p) {
+                                for (FileItem it : sel) {
+                                    String e;
+                                    if (canMoveToTrash(it)) {
+                                        e = TrashBin.moveToTrash(getApplicationContext(), new File(it.path));
+                                    } else {
+                                        e = deleteItem(it, p);
+                                    }
+                                    if (e != null) return e;
+                                }
+                                return null;
+                            }
+                        }, new Runnable() {
+                            @Override
+                            public void run() {
+                                reloadPanes();
+                            }
+                        });
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    // ==================== 回收站（左上角「☰」进入） ====================
+
+    private void fillTrashPanel(final LinearLayout panel) {
+        if (panel == null) return;
+        panel.removeAllViews();
+        final List<TrashBin.Item> items = TrashBin.load(this);
+        final int days = TrashBin.getKeepDays(this);
+        addSubHeader(panel, "回收站", "保留 " + days + " 天 · 共 " + items.size() + " 项", new Runnable() {
+            @Override
+            public void run() {
+                populateDrawer();
+                hideLeftSub();
+            }
+        });
+
+        ScrollView sv = new ScrollView(this);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(Ui.dp(this, 10), Ui.dp(this, 4), Ui.dp(this, 10), Ui.dp(this, 18));
+        sv.addView(content, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        panel.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        addDrawerSection(content, "回收站设置");
+        addDrawerItemAngular(content, "保留天数：" + days + " 天  › 点击修改", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showTrashDaysDialog(panel);
+            }
+        });
+        addDrawerItemAngular(content, "清理已过期项目（超过 " + days + " 天）", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                runTask("清空过期项目", false, "已清理过期项目", new Task() {
+                    @Override
+                    public String run(ZipUtil.Progress p) {
+                        TrashBin.purgeExpired(getApplicationContext());
+                        return null;
+                    }
+                }, new Runnable() {
+                    @Override
+                    public void run() {
+                        if (leftSubOpen && SUB_TRASH.equals(leftSubKind)) fillTrashPanel(leftSubPanel);
+                    }
+                });
+            }
+        });
+        addDrawerItemAngular(content, "永久清空回收站（" + items.size() + " 项）", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                confirmEmptyTrash(panel, items);
+            }
+        });
+
+        addDrawerSection(content, "回收站项目（" + items.size() + "）");
+        if (items.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("回收站为空\n删除本地文件后会先移到这里，超过保留天数自动清理。");
+            empty.setTextSize(12f);
+            empty.setTextColor(Ui.COLOR_SUB);
+            empty.setLineSpacing(Ui.dp(this, 3), 1f);
+            empty.setPadding(Ui.dp(this, 6), Ui.dp(this, 10), Ui.dp(this, 6), Ui.dp(this, 10));
+            content.addView(empty);
+        } else {
+            for (final TrashBin.Item item : items) {
+                addTrashCard(content, item, panel);
+            }
+        }
+    }
+
+    private void showTrashDaysDialog(final LinearLayout panel) {
+        final int cur = TrashBin.getKeepDays(this);
+        inputDialog("回收站保留天数（1–" + TrashBin.MAX_KEEP_DAYS + "）", String.valueOf(cur), new OnInput() {
+            @Override
+            public void onInput(String text) {
+                int d;
+                try {
+                    d = Integer.parseInt(text == null ? "" : text.trim());
+                } catch (Exception e) {
+                    Ui.toast(MainActivity.this, "请输入 1–" + TrashBin.MAX_KEEP_DAYS + " 的整数天数");
+                    return;
+                }
+                if (d < TrashBin.MIN_KEEP_DAYS || d > TrashBin.MAX_KEEP_DAYS) {
+                    Ui.toast(MainActivity.this, "请输入 1–" + TrashBin.MAX_KEEP_DAYS + " 的整数天数");
+                    return;
+                }
+                TrashBin.setKeepDays(MainActivity.this, d);
+                Ui.toast(MainActivity.this, "已设置回收站保留 " + d + " 天");
+                bg.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        final int removed = TrashBin.purgeExpired(getApplicationContext());
+                        ui.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (leftSubOpen && SUB_TRASH.equals(leftSubKind)) fillTrashPanel(leftSubPanel);
+                                if (removed > 0) Ui.toast(MainActivity.this, "已清理 " + removed + " 项过期项目");
+                            }
+                        });
+                    }
+                });
+            }
+        });
+    }
+
+    private void addTrashCard(LinearLayout parent, final TrashBin.Item item, final LinearLayout panel) {
+        final int days = TrashBin.getKeepDays(MainActivity.this);
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12));
+        card.setBackground(Ui.roundBg(Ui.dark ? 0xFF1E2126 : 0xFFFFFFFF, Ui.COLOR_DIVIDER, 0, this));
+        card.setClickable(true);
+        card.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showTrashItemDialog(item, panel);
+            }
+        });
+
+        TextView name = new TextView(this);
+        name.setText(item.name == null ? "—" : item.name);
+        name.setTextSize(13.5f);
+        name.setTypeface(Typeface.DEFAULT_BOLD);
+        name.setTextColor(Ui.COLOR_TEXT);
+        name.setSingleLine(true);
+        name.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        card.addView(name);
+
+        TextView path = new TextView(this);
+        path.setText("原路径：" + (item.originalPath == null ? "—" : item.originalPath));
+        path.setTextSize(10.5f);
+        path.setTextColor(Ui.COLOR_SUB);
+        path.setMaxLines(2);
+        path.setEllipsize(TextUtils.TruncateAt.START);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        plp.topMargin = Ui.dp(this, 5);
+        card.addView(path, plp);
+
+        TextView meta = new TextView(this);
+        meta.setText((item.isDir ? "文件夹" : "文件") + " · " + Ui.fmtSize(Math.max(0, item.size))
+                + " · 删除于 " + fullTime(item.deletedAt) + " · " + TrashBin.formatDaysLeft(item, days));
+        meta.setTextSize(10.5f);
+        meta.setTextColor(Ui.COLOR_SUB);
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mlp.topMargin = Ui.dp(this, 4);
+        card.addView(meta, mlp);
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = Ui.dp(this, 6);
+        parent.addView(card, lp);
+    }
+
+    private void showTrashItemDialog(final TrashBin.Item item, final LinearLayout panel) {
+        final int days = TrashBin.getKeepDays(this);
+        String sizeText = item.isDir ? Ui.fmtSize(Math.max(0, item.size)) + "（文件夹）"
+                : Ui.fmtSize(Math.max(0, item.size)) + "（" + item.size + " 字节）";
+        String msg = "原路径：" + item.originalPath
+                + "\n删除时间：" + fullTime(item.deletedAt)
+                + "\n大小：" + sizeText
+                + "\n保留设置：" + days + " 天（" + TrashBin.formatDaysLeft(item, days) + "）";
+        new AlertDialog.Builder(this)
+                .setTitle(item.name)
+                .setMessage(msg)
+                .setPositiveButton("恢复", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        restoreTrashItem(item, panel);
+                    }
+                })
+                .setNeutralButton("永久删除", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        confirmDeleteForever(item, panel);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void restoreTrashItem(final TrashBin.Item item, final LinearLayout panel) {
+        runTask("正在恢复", false, "已恢复到原位置", new Task() {
+            @Override
+            public String run(ZipUtil.Progress p) {
+                return TrashBin.restore(getApplicationContext(), item);
+            }
+        }, new Runnable() {
+            @Override
+            public void run() {
+                if (leftSubOpen && SUB_TRASH.equals(leftSubKind)) fillTrashPanel(leftSubPanel);
+                reloadPanes();
+            }
+        });
+    }
+
+    private void confirmDeleteForever(final TrashBin.Item item, final LinearLayout panel) {
+        new AlertDialog.Builder(this)
+                .setTitle("永久删除确认")
+                .setMessage("确定永久删除「" + item.name + "」吗？\n此操作不可恢复。")
+                .setPositiveButton("永久删除", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        runTask("正在永久删除", false, "已永久删除", new Task() {
+                            @Override
+                            public String run(ZipUtil.Progress p) {
+                                return TrashBin.deleteForever(getApplicationContext(), item);
+                            }
+                        }, new Runnable() {
+                            @Override
+                            public void run() {
+                                if (leftSubOpen && SUB_TRASH.equals(leftSubKind)) fillTrashPanel(leftSubPanel);
+                            }
+                        });
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void confirmEmptyTrash(final LinearLayout panel, final List<TrashBin.Item> items) {
+        if (items == null || items.isEmpty()) {
+            Ui.toast(this, "回收站为空");
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("永久清空回收站")
+                .setMessage("确定永久删除回收站中的 " + items.size() + " 项吗？\n此操作不可恢复。")
+                .setPositiveButton("永久删除", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        runTask("正在清空回收站", false, "回收站已清空", new Task() {
+                            @Override
+                            public String run(ZipUtil.Progress p) {
+                                return TrashBin.emptyAll(getApplicationContext());
+                            }
+                        }, new Runnable() {
+                            @Override
+                            public void run() {
+                                if (leftSubOpen && SUB_TRASH.equals(leftSubKind)) fillTrashPanel(leftSubPanel);
+                            }
+                        });
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void renameDialog(final FileItem it) {
+        inputDialog("重命名", it.name, new OnInput() {
+            @Override
+            public void onInput(String name) {
+                if (name == null || name.trim().isEmpty() || name.trim().equals(it.name)) return;
+                final String nn = name.trim();
+                if (nn.contains("/") || nn.contains("\\")) {
+                    Ui.toast(MainActivity.this, "名称不能包含 / 或 \\");
+                    return;
+                }
+                runTask("重命名", false, "已重命名为 " + nn, new Task() {
+                    @Override
+                    public String run(ZipUtil.Progress p) {
+                        return renameItem(it, nn);
+                    }
+                }, new Runnable() {
+                    @Override
+                    public void run() {
+                        active.adapter.clearSelection();
+                        reloadPanes();
+                    }
+                });
+            }
+        });
+    }
+
+
+    // ==================== 批量改名 / 更改扩展名 / 属性 ====================
+
+    private EditText batchEditText(String hint) {
+        EditText et = new EditText(this);
+        et.setSingleLine(true);
+        et.setTextSize(13f);
+        et.setTextColor(Ui.COLOR_TEXT);
+        et.setHintTextColor(Ui.COLOR_SUB);
+        et.setHint(hint);
+        et.setPadding(Ui.dp(this, 9), Ui.dp(this, 8), Ui.dp(this, 9), Ui.dp(this, 8));
+        et.setBackground(Ui.roundBg(Ui.COLOR_BG, Ui.COLOR_DIVIDER, 0, this));
+        return et;
+    }
+
+    private EditText addBatchEdit(LinearLayout box, String label, String hint) {
+        TextView tv = makeDialogLabel(label);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = Ui.dp(this, 8);
+        box.addView(tv, lp);
+        EditText et = batchEditText(hint);
+        box.addView(et, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return et;
+    }
+
+    private static class BatchPlan {
+        final List<FileItem> items = new ArrayList<>();
+        final List<String> names = new ArrayList<>();
+        String error;
+    }
+
+    /** 对单个条目应用批量改名规则：查找替换/前后缀只作用主文件名，扩展名由 newExt 单独控制 */
+    private String batchNewName(FileItem it, String find, String repl, String prefix, String suffix, String newExt) {
+        String name = it.name == null ? "" : it.name;
+        String base = name;
+        String ext = "";
+        if (!it.isDir) {
+            int dot = name.lastIndexOf('.');
+            if (dot > 0) {
+                base = name.substring(0, dot);
+                ext = name.substring(dot);
+            }
+        }
+        if (find != null && !find.isEmpty()) base = base.replace(find, repl == null ? "" : repl);
+        if (prefix != null && !prefix.isEmpty()) base = prefix + base;
+        if (suffix != null && !suffix.isEmpty()) base = base + suffix;
+        if (!it.isDir && newExt != null) {
+            String ne = newExt.trim();
+            if (!ne.isEmpty()) {
+                if ("-".equals(ne)) {
+                    ext = "";
+                } else {
+                    while (ne.startsWith(".")) ne = ne.substring(1);
+                    ext = ne.isEmpty() ? "" : "." + ne;
+                }
+            }
+        }
+        return base + ext;
+    }
+
+    private String batchNameError(String n) {
+        if (n == null || n.trim().isEmpty()) return "新名称为空";
+        if (".".equals(n) || "..".equals(n)) return "名称不能为 . 或 ..";
+        if (n.indexOf('/') >= 0 || n.indexOf('\\') >= 0 || n.indexOf('\0') >= 0) return "名称不能包含 / 或 \\";
+        return null;
+    }
+
+    private BatchPlan buildBatchPlan(List<FileItem> sel, String find, String repl, String prefix, String suffix, String newExt) {
+        BatchPlan plan = new BatchPlan();
+        if (sel == null || sel.isEmpty()) {
+            plan.error = "没有可改名的项目";
+            return plan;
+        }
+        Map<String, FileItem> finalNames = new HashMap<>();
+        List<FileItem> usable = new ArrayList<>();
+        for (FileItem it : sel) {
+            if (it == null || it.isServerNode || it.isShareNode || it.archiveSource != null) continue;
+            usable.add(it);
+            String nn = batchNewName(it, find, repl, prefix, suffix, newExt);
+            String err = batchNameError(nn);
+            if (err != null) {
+                plan.error = "「" + it.name + "」" + err;
+                return plan;
+            }
+            FileItem prev = finalNames.get(nn);
+            if (prev != null) {
+                plan.error = "新名称冲突：「" + prev.name + "」和「" + it.name + "」都会变成「" + nn + "」";
+                return plan;
+            }
+            finalNames.put(nn, it);
+        }
+        if (usable.isEmpty()) {
+            plan.error = "勾选的条目不支持改名";
+            return plan;
+        }
+        for (FileItem it : usable) {
+            String nn = batchNewName(it, find, repl, prefix, suffix, newExt);
+            if (!nn.equals(it.name)) {
+                plan.items.add(it);
+                plan.names.add(nn);
+            }
+        }
+        if (plan.items.isEmpty()) plan.error = "当前规则没有改变任何名称";
+        return plan;
+    }
+
+    private boolean localRenameTargetExists(String srcPath, String dstPath) {
+        if (needsRootRead(srcPath) || needsRootRead(dstPath)) {
+            if (ShizukuShell.isGranted()) return ShizukuShell.exists(dstPath);
+            return false; // 交给 Root/Shizuku renamePath 再检查
+        }
+        return new File(dstPath).exists();
+    }
+
+    private void executeBatchRename(final List<FileItem> items, final List<String> names) {
+        if (items == null || items.isEmpty()) return;
+        final Pane pane = active;
+        runTask("批量改名", false, "已改名 " + items.size() + " 项", new Task() {
+            @Override
+            public String run(ZipUtil.Progress p) {
+                // 先整体预检本地目标名，尽量保证不会只改一半
+                for (int i = 0; i < items.size(); i++) {
+                    FileItem it = items.get(i);
+                    String nn = names.get(i);
+                    if (it.isSmb || it.netProto > 0 || it.archiveSource != null) continue;
+                    File src = new File(it.path);
+                    File parent = src.getParentFile();
+                    if (parent == null) continue;
+                    File dst = new File(parent, nn);
+                    if (localRenameTargetExists(it.path, dst.getAbsolutePath())) {
+                        return "目标位置已存在同名项目：" + nn + "（未执行任何改名）";
+                    }
+                }
+                int done = 0;
+                for (int i = 0; i < items.size(); i++) {
+                    if (taskCancelled) return "已改名 " + done + " 项，其余已取消";
+                    FileItem it = items.get(i);
+                    String e = renameItem(it, names.get(i));
+                    if (e != null) {
+                        if (done > 0) {
+                            ui.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    try {
+                                        if (pane != null) pane.adapter.clearSelection();
+                                        reloadPanes();
+                                    } catch (Throwable ignored) {
+                                    }
+                                }
+                            });
+                        }
+                        return "第 " + (i + 1) + " 项「" + it.name + "」失败：" + e
+                                + (done > 0 ? "（前面已完成 " + done + " 项，列表已刷新）" : "（未执行任何改名）");
+                    }
+                    done++;
+                }
+                return null;
+            }
+        }, new Runnable() {
+            @Override
+            public void run() {
+                if (pane != null) pane.adapter.clearSelection();
+                reloadPanes();
+            }
+        });
+    }
+
+    private void batchRenameDialog(final List<FileItem> sel) {
+        final List<FileItem> items = new ArrayList<>();
+        if (sel != null) {
+            for (FileItem it : sel) {
+                if (it != null && !it.isServerNode && !it.isShareNode && it.archiveSource == null) items.add(it);
+            }
+        }
+        if (items.isEmpty()) {
+            Ui.toast(this, "没有可改名的项目");
+            return;
+        }
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(Ui.dp(this, 18), Ui.dp(this, 6), Ui.dp(this, 18), Ui.dp(this, 6));
+        TextView tip = new TextView(this);
+        tip.setText("对勾选的 " + items.size() + " 项应用以下规则，留空表示不修改。查找/替换、前后缀作用于主文件名，扩展名在最后单独设置。");
+        tip.setTextSize(12f);
+        tip.setTextColor(Ui.COLOR_SUB);
+        tip.setLineSpacing(Ui.dp(this, 2), 1f);
+        tip.setPadding(Ui.dp(this, 2), Ui.dp(this, 4), Ui.dp(this, 2), Ui.dp(this, 2));
+        box.addView(tip);
+
+        final EditText findEt = addBatchEdit(box, "查找（主文件名）", "要查找的文字，留空不替换");
+        final EditText replEt = addBatchEdit(box, "替换为", "留空表示删除查找到的文字");
+        final EditText prefixEt = addBatchEdit(box, "添加前缀", "例如：备份_");
+        final EditText suffixEt = addBatchEdit(box, "添加后缀（扩展名前）", "例如：_副本");
+        final EditText extEt = addBatchEdit(box, "新扩展名", "留空不改；例如 jpg；输入 - 删除扩展名");
+
+        final TextView preview = new TextView(this);
+        preview.setTextSize(12f);
+        preview.setTextColor(Ui.COLOR_TEXT);
+        preview.setLineSpacing(Ui.dp(this, 2), 1f);
+        preview.setPadding(Ui.dp(this, 9), Ui.dp(this, 8), Ui.dp(this, 9), Ui.dp(this, 8));
+        preview.setBackground(Ui.roundBg(Ui.COLOR_BG, Ui.COLOR_DIVIDER, 0, this));
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        plp.topMargin = Ui.dp(this, 12);
+        box.addView(preview, plp);
+
+        final Runnable refresh = new Runnable() {
+            @Override
+            public void run() {
+                String find = findEt.getText().toString();
+                String repl = replEt.getText().toString();
+                String prefix = prefixEt.getText().toString();
+                String suffix = suffixEt.getText().toString();
+                String newExt = extEt.getText().toString();
+                int changed = 0;
+                int shown = 0;
+                StringBuilder sb = new StringBuilder();
+                for (FileItem it : items) {
+                    String nn = batchNewName(it, find, repl, prefix, suffix, newExt);
+                    if (!nn.equals(it.name)) {
+                        changed++;
+                        if (shown < 8) {
+                            if (sb.length() > 0) sb.append("\n");
+                            sb.append(it.name).append(" → ").append(nn);
+                            shown++;
+                        }
+                    }
+                }
+                if (changed == 0) {
+                    preview.setText("预览：当前规则不会改变名称");
+                } else {
+                    String head = "预览（将修改 " + changed + " 项）\n";
+                    String tail = changed > shown ? "\n…另有 " + (changed - shown) + " 项" : "";
+                    preview.setText(head + sb + tail);
+                }
+            }
+        };
+        TextWatcher tw = new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                refresh.run();
+            }
+        };
+        findEt.addTextChangedListener(tw);
+        replEt.addTextChangedListener(tw);
+        prefixEt.addTextChangedListener(tw);
+        suffixEt.addTextChangedListener(tw);
+        extEt.addTextChangedListener(tw);
+        refresh.run();
+
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+        final AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("批量改名")
+                .setView(sv)
+                .setPositiveButton("应用", null)
+                .setNegativeButton("取消", null)
+                .create();
+        dlg.show();
+        setDialogWidth(dlg, 0.92f);
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                BatchPlan plan = buildBatchPlan(items,
+                        findEt.getText().toString(), replEt.getText().toString(),
+                        prefixEt.getText().toString(), suffixEt.getText().toString(),
+                        extEt.getText().toString());
+                if (plan.error != null) {
+                    Ui.toast(MainActivity.this, plan.error);
+                    return;
+                }
+                dlg.dismiss();
+                executeBatchRename(plan.items, plan.names);
+            }
+        });
+    }
+
+    private void batchExtensionDialog(final List<FileItem> files) {
+        final List<FileItem> items = new ArrayList<>();
+        if (files != null) {
+            for (FileItem it : files) {
+                if (it != null && !it.isDir && !it.isServerNode && !it.isShareNode && it.archiveSource == null) items.add(it);
+            }
+        }
+        if (items.isEmpty()) {
+            Ui.toast(this, "请勾选至少一个文件（文件夹没有扩展名）");
+            return;
+        }
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(Ui.dp(this, 18), Ui.dp(this, 6), Ui.dp(this, 18), Ui.dp(this, 6));
+        TextView tip = new TextView(this);
+        tip.setText("将修改勾选的 " + items.size() + " 个文件的扩展名；输入扩展名如 jpg（点可省略），输入 - 删除扩展名。");
+        tip.setTextSize(12f);
+        tip.setTextColor(Ui.COLOR_SUB);
+        tip.setLineSpacing(Ui.dp(this, 2), 1f);
+        tip.setPadding(Ui.dp(this, 2), Ui.dp(this, 4), Ui.dp(this, 2), Ui.dp(this, 2));
+        box.addView(tip);
+        final EditText extEt = addBatchEdit(box, "新扩展名", "例如 jpg、png、txt；输入 - 删除扩展名");
+
+        final TextView preview = new TextView(this);
+        preview.setTextSize(12f);
+        preview.setTextColor(Ui.COLOR_TEXT);
+        preview.setLineSpacing(Ui.dp(this, 2), 1f);
+        preview.setPadding(Ui.dp(this, 9), Ui.dp(this, 8), Ui.dp(this, 9), Ui.dp(this, 8));
+        preview.setBackground(Ui.roundBg(Ui.COLOR_BG, Ui.COLOR_DIVIDER, 0, this));
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        plp.topMargin = Ui.dp(this, 12);
+        box.addView(preview, plp);
+
+        final Runnable refresh = new Runnable() {
+            @Override
+            public void run() {
+                String newExt = extEt.getText().toString();
+                int changed = 0;
+                int shown = 0;
+                StringBuilder sb = new StringBuilder();
+                for (FileItem it : items) {
+                    String nn = batchNewName(it, "", "", "", "", newExt);
+                    if (!nn.equals(it.name)) {
+                        changed++;
+                        if (shown < 8) {
+                            if (sb.length() > 0) sb.append("\n");
+                            sb.append(it.name).append(" → ").append(nn);
+                            shown++;
+                        }
+                    }
+                }
+                if (changed == 0) {
+                    preview.setText("预览：输入新扩展名后在这里显示结果");
+                } else {
+                    String head = "预览（将修改 " + changed + " 项）\n";
+                    String tail = changed > shown ? "\n…另有 " + (changed - shown) + " 项" : "";
+                    preview.setText(head + sb + tail);
+                }
+            }
+        };
+        extEt.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                refresh.run();
+            }
+        });
+        refresh.run();
+
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+        final AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("更改扩展名")
+                .setView(sv)
+                .setPositiveButton("应用", null)
+                .setNegativeButton("取消", null)
+                .create();
+        dlg.show();
+        setDialogWidth(dlg, 0.92f);
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String newExt = extEt.getText().toString().trim();
+                if (newExt.isEmpty()) {
+                    Ui.toast(MainActivity.this, "请输入新扩展名，删除扩展名请输入 -");
+                    return;
+                }
+                BatchPlan plan = buildBatchPlan(items, "", "", "", "", newExt);
+                if (plan.error != null) {
+                    Ui.toast(MainActivity.this, plan.error);
+                    return;
+                }
+                dlg.dismiss();
+                executeBatchRename(plan.items, plan.names);
+            }
+        });
+    }
+
+    private void setDialogWidth(AlertDialog dlg, float ratio) {
+        try {
+            Window win = dlg.getWindow();
+            if (win != null) {
+                win.setLayout((int) (getResources().getDisplayMetrics().widthPixels * ratio), ViewGroup.LayoutParams.WRAP_CONTENT);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private String propertySourceLabel(FileItem it) {
+        if (it.archiveSource != null) return "压缩包内";
+        if (it.netProto > 0) return NetManager.protoName(it.netProto) + " 网络存储";
+        if (it.isSmb) return "SMB 局域网";
+        return "本地存储";
+    }
+
+    private String propertyKindLabel(FileItem it) {
+        if (it.isServerNode) {
+            if (it.netProto > 0) return "网络服务器（" + NetManager.protoName(it.netProto) + "）";
+            return "网络服务器（SMB）";
+        }
+        if (it.isShareNode) return "共享文件夹（SMB）";
+        if (it.isDir) return it.archiveSource != null ? "文件夹（压缩包内）" : "文件夹";
+        String base;
+        switch (it.kind) {
+            case FileItem.KIND_ARCHIVE: base = "压缩包"; break;
+            case FileItem.KIND_IMAGE: base = "图片"; break;
+            case FileItem.KIND_VIDEO: base = "视频"; break;
+            case FileItem.KIND_AUDIO: base = "音频"; break;
+            case FileItem.KIND_APK: base = "安卓安装包"; break;
+            case FileItem.KIND_TEXT: base = "文本文档"; break;
+            default: base = "文件"; break;
+        }
+        String name = it.name == null ? "" : it.name;
+        int dot = name.lastIndexOf('.');
+        if (dot > 0 && dot < name.length() - 1) base += "（." + name.substring(dot + 1) + "）";
+        if (it.archiveSource != null) base += " · 压缩包内条目";
+        return base;
+    }
+
+    private String propertyPath(FileItem it) {
+        if (it.archiveSource != null) {
+            return it.archiveSource + "\n包内路径：" + (it.archiveEntry == null ? (it.path == null ? "" : it.path) : it.archiveEntry);
+        }
+        if (it.isServerNode) {
+            if (it.netProto > 0) {
+                NetManager.Server s = NetManager.find(it.serverId);
+                return s != null ? NetManager.displayUrl(s) : (it.path == null ? "—" : it.path);
+            }
+            SmbManager.Server s = SmbManager.find(it.serverId);
+            return s != null ? "smb://" + s.host : (it.path == null ? "—" : it.path);
+        }
+        if (it.isShareNode) {
+            SmbManager.Server s = SmbManager.find(it.serverId);
+            return "smb://" + (s != null ? s.host : "") + "/" + (it.share == null ? "" : it.share);
+        }
+        if (it.netProto > 0) {
+            NetManager.Server s = NetManager.find(it.serverId);
+            if (s != null) {
+                String rel = it.path == null ? "" : it.path;
+                if (!rel.startsWith("/")) rel = "/" + rel;
+                return NetManager.displayUrl(s) + rel;
+            }
+            return it.path == null ? "—" : it.path;
+        }
+        if (it.isSmb) {
+            SmbManager.Server s = SmbManager.find(it.serverId);
+            String rel = it.path == null ? "" : it.path;
+            if (!rel.startsWith("/")) rel = "/" + rel;
+            return "smb://" + (s != null ? s.host : "") + "/" + (it.share == null ? "" : it.share) + rel;
+        }
+        return it.path == null ? "—" : it.path;
+    }
+
+    private static String fullTime(long t) {
+        if (t <= 0) return "";
+        return new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).format(new Date(t));
+    }
+
+    private void showProperties(final FileItem it) {
+        if (it == null) return;
+        List<String[]> rows = new ArrayList<>();
+        rows.add(new String[]{"文件名", it.name == null ? "—" : it.name});
+        rows.add(new String[]{"路径", propertyPath(it)});
+        rows.add(new String[]{"类型", propertyKindLabel(it)});
+        if (!it.isDir && !it.isServerNode && !it.isShareNode) {
+            rows.add(new String[]{"大小", it.size >= 0 ? (Ui.fmtSize(it.size) + "（" + it.size + " 字节）") : "未知"});
+        } else {
+            rows.add(new String[]{"大小", "—（文件夹）"});
+        }
+        rows.add(new String[]{"修改时间", it.mtime > 0 ? fullTime(it.mtime) : "未知"});
+        rows.add(new String[]{"来源", propertySourceLabel(it)});
+
+        File localFile = null;
+        boolean local = !it.isSmb && it.netProto <= 0 && it.archiveSource == null && !it.isServerNode && !it.isShareNode;
+        if (local && it.path != null) {
+            localFile = new File(it.path);
+            if (!needsRootRead(it.path) || localFile.exists()) {
+                long created = 0;
+                try {
+                    if (localFile.exists()) {
+                        created = java.nio.file.Files.readAttributes(localFile.toPath(),
+                                java.nio.file.attribute.BasicFileAttributes.class).creationTime().toMillis();
+                    }
+                } catch (Throwable ignored) {
+                }
+                if (created > 0) rows.add(new String[]{"创建时间", fullTime(created)});
+                if (localFile.isDirectory()) {
+                    String count = "—";
+                    try {
+                        File[] cs = localFile.listFiles();
+                        if (cs != null) count = cs.length + " 项";
+                        else if (needsRootRead(it.path)) count = "受权限限制（可授权 Shizuku 查看）";
+                    } catch (Throwable ignored) {
+                    }
+                    rows.add(new String[]{"子项数量", count});
+                }
+                String perm;
+                if (!localFile.exists()) {
+                    perm = "无直接访问权限（受限目录）";
+                } else {
+                    boolean r = localFile.canRead();
+                    boolean w = localFile.canWrite();
+                    if (r && w) perm = "可读、可写";
+                    else if (r) perm = "只读";
+                    else perm = "不可读";
+                }
+                rows.add(new String[]{"读/写权限", perm});
+            } else {
+                rows.add(new String[]{"读/写权限", ShizukuShell.isGranted() ? "受限目录（通过 Shizuku 访问）" : "受限目录（需 Root 或 Shizuku 授权）"});
+            }
+        } else if (it.archiveSource != null) {
+            rows.add(new String[]{"读/写权限", "只读（压缩包内条目）"});
+        } else {
+            rows.add(new String[]{"读/写权限", "由远端服务器控制"});
+        }
+        String nm = it.name == null ? "" : it.name;
+        rows.add(new String[]{"隐藏属性", nm.startsWith(".") ? "是（以 . 开头）" : "否"});
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(Ui.dp(this, 20), Ui.dp(this, 4), Ui.dp(this, 20), Ui.dp(this, 8));
+        for (String[] row : rows) {
+            TextView label = new TextView(this);
+            label.setText(row[0]);
+            label.setTextSize(11f);
+            label.setTextColor(Ui.COLOR_SUB);
+            label.setPadding(Ui.dp(this, 1), Ui.dp(this, 7), Ui.dp(this, 1), Ui.dp(this, 1));
+            box.addView(label);
+            TextView value = new TextView(this);
+            value.setText(row[1]);
+            value.setTextSize(13f);
+            value.setTextColor(Ui.COLOR_TEXT);
+            value.setTextIsSelectable(true);
+            value.setLineSpacing(Ui.dp(this, 2), 1f);
+            value.setPadding(Ui.dp(this, 1), 0, Ui.dp(this, 1), Ui.dp(this, 2));
+            box.addView(value);
+        }
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("属性")
+                .setView(sv)
+                .setPositiveButton("关闭", null)
+                .create();
+        dlg.show();
+        setDialogWidth(dlg, 0.92f);
+    }
+
+    // ==================== 压缩 / 解压 ====================
+
+    private void compressDialog() {
+        final List<FileItem> sel = active.adapter.selectedItems();
+        if (sel.isEmpty()) {
+            Ui.toast(this, "请先选择要压缩的文件/文件夹");
+            return;
+        }
+        File destDir = null;
+        Pane dp = other(active);
+        if (dp.loc.type == Location.LOCAL) destDir = new File(dp.loc.path);
+        else if (active.loc.type == Location.LOCAL) destDir = new File(active.loc.path);
+        if (destDir == null || !destDir.isDirectory()) {
+            Ui.toast(this, "需要至少一个窗格位于本地文件夹，压缩包才能保存到本地");
+            return;
+        }
+        String defName;
+        if (sel.size() == 1) {
+            String n = sel.get(0).name;
+            int dot = n.lastIndexOf('.');
+            if (dot > 0 && !sel.get(0).isDir) n = n.substring(0, dot);
+            defName = n + ".zip";
+        } else {
+            defName = "压缩包_" + System.currentTimeMillis() % 100000 + ".zip";
+        }
+        final File fDestDir = destDir;
+        inputDialog("压缩到 " + destDir.getAbsolutePath(), defName, new OnInput() {
+            @Override
+            public void onInput(String name) {
+                if (name == null || name.trim().isEmpty()) return;
+                String zipName = name.trim();
+                if (!zipName.toLowerCase(Locale.ROOT).endsWith(".zip")) zipName += ".zip";
+                final String fZipName = zipName;
+                final File outZip = new File(fDestDir, fZipName);
+                runTask("正在压缩", true, "已创建压缩包: " + outZip.getAbsolutePath(), new Task() {
+                    @Override
+                    public String run(ZipUtil.Progress p) {
+                        try {
+                            boolean hasSmb = false;
+                            for (FileItem it : sel) if (it.isNet()) hasSmb = true;
+                            List<File> sources = new ArrayList<>();
+                            if (hasSmb) {
+                                File tmp = new File(getCacheDir(), "zip_tmp_" + System.currentTimeMillis());
+                                tmp.mkdirs();
+                                for (FileItem it : sel) {
+                                    String e = copyToLocal(it, tmp, p);
+                                    if (e != null) return e;
+                                    sources.add(new File(tmp, it.name));
+                                }
+                            } else {
+                                for (FileItem it : sel) sources.add(new File(it.path));
+                            }
+                            return ZipUtil.zip(sources, outZip, p);
+                        } catch (Throwable t) {
+                            return "压缩失败: " + t.getMessage();
+                        }
+                    }
+                }, new Runnable() {
+                    @Override
+                    public void run() {
+                        active.adapter.clearSelection();
+                        reloadPanes();
+                    }
+                });
+            }
+        });
+    }
+
+    private static String stripExt(String name) {
+        int i = name.lastIndexOf('.');
+        return i > 0 ? name.substring(0, i) : name;
+    }
+
+    private void extractDialog(final Pane p, final FileItem it, final View anchor) {
+        final Pane otherP = other(p);
+        final List<String> labels = new ArrayList<>();
+        final List<File> dests = new ArrayList<>();
+        final String base = stripExt(it.name);
+        if (otherP.loc.type == Location.LOCAL) {
+            File od = new File(otherP.loc.path);
+            labels.add("解压到" + (otherP == left ? "左" : "右") + "窗格 " + base + "/（新建）");
+            dests.add(new File(od, base));
+            labels.add("解压到" + (otherP == left ? "左" : "右") + "窗格当前目录");
+            dests.add(od);
+        }
+        if (p.loc.type == Location.LOCAL) {
+            File ad = new File(p.loc.path);
+            labels.add("解压到当前窗格 " + base + "/（新建）");
+            dests.add(new File(ad, base));
+            labels.add("解压到当前窗格当前目录");
+            dests.add(ad);
+        }
+        if (labels.isEmpty()) {
+            Ui.toast(this, "请把一个窗格切到本地文件夹，作为解压目标");
+            return;
+        }
+        if (!FileItem.isSupportedArchive(it.name)) {
+            Ui.toast(this, "暂不支持该格式解压（支持 zip / 7z / rar / tar / tar.gz / tgz / gz）");
+            return;
+        }
+        Ui.MenuPick pick = new Ui.MenuPick() {
+            @Override
+            public void onPick(int which) {
+                final File dest = dests.get(which);
+                final boolean fromSmb = it.isNet();
+                runTask("正在解压", true, "已解压到 " + dest.getAbsolutePath(), new Task() {
+                    @Override
+                    public String run(ZipUtil.Progress prog) {
+                        try {
+                            File archive;
+                            if (fromSmb) {
+                                if (it.netProto > 0) archive = downloadNetFileOrThrow(it, prog);
+                                else archive = downloadRemoteFile(it, prog);
+                                if (archive == null) return "下载压缩包失败";
+                            } else {
+                                archive = new File(it.path);
+                            }
+                            if (!dest.exists()) dest.mkdirs();
+                            String err = ZipUtil.extract(archive, dest, prog);
+                            if (fromSmb && archive != null) archive.delete();
+                            return err;
+                        } catch (Throwable t) {
+                            return "解压失败: " + t.getMessage();
+                        }
+                    }
+                }, new Runnable() {
+                    @Override
+                    public void run() {
+                        p.adapter.clearSelection();
+                        reloadPanes();
+                    }
+                });
+            }
+        };
+        if (anchor != null) {
+            Ui.showMenu(this, anchor, labels, -1, pick);
+        } else {
+            new AlertDialog.Builder(this)
+                    .setTitle("解压 " + it.name)
+                    .setItems(labels.toArray(new String[0]), new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface d, int which) {
+                            pick.onPick(which);
+                        }
+                    })
+                    .show();
+        }
+    }
+
+    // ==================== 书签与开屏路径 ====================
+
+    private Location activeLocation() {
+        Pane p = active != null ? active : left;
+        return p == null ? null : p.loc;
+    }
+
+    private boolean isStartupLocationUsable(Location l) {
+        if (l == null) return false;
+        try {
+            if (l.type == Location.LOCAL) {
+                return l.path != null && new File(l.path).exists();
+            }
+            if (l.type == Location.SMB_ROOT) return true;
+            if (l.type == Location.SMB_SERVER) return SmbManager.find(l.serverId) != null;
+            if (l.type == Location.SMB_SHARE) {
+                if (l.netProto > 0) return NetManager.find(l.serverId) != null;
+                return SmbManager.find(l.serverId) != null;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private String bookmarkNameFor(Location l) {
+        if (l == null) return "当前位置";
+        try {
+            if (l.type == Location.SMB_ROOT) return "网络位置";
+            if (l.type == Location.SMB_SERVER) {
+                SmbManager.Server s = SmbManager.find(l.serverId);
+                if (s != null && s.name != null && !s.name.isEmpty()) return s.name;
+                return s != null ? "SMB " + s.host : "SMB 服务器";
+            }
+            if (l.type == Location.SMB_SHARE) {
+                String base;
+                if (l.netProto > 0) {
+                    NetManager.Server s = NetManager.find(l.serverId);
+                    if (s != null && s.name != null && !s.name.isEmpty()) base = s.name;
+                    else if (s != null) base = s.host;
+                    else base = "网络位置";
+                } else {
+                    SmbManager.Server s = SmbManager.find(l.serverId);
+                    if (s != null && s.name != null && !s.name.isEmpty()) base = s.name;
+                    else if (s != null) base = s.host;
+                    else base = l.share == null || l.share.isEmpty() ? "SMB 服务器" : l.share;
+                    if (l.share != null && !l.share.isEmpty() && s != null && s.name != null && !s.name.isEmpty()) {
+                        base = s.name + " / " + l.share;
+                    }
+                }
+                String p = Location.norm(l.path);
+                if (!"/".equals(p)) {
+                    String trimmed = p.endsWith("/") && p.length() > 1 ? p.substring(0, p.length() - 1) : p;
+                    int idx = trimmed.lastIndexOf('/');
+                    String last = idx >= 0 ? trimmed.substring(idx + 1) : trimmed;
+                    if (!last.isEmpty()) base = base + " / " + last;
+                }
+                return base;
+            }
+            String p = l.path == null ? "/" : l.path;
+            if ("/".equals(p)) return "根目录";
+            String basePath = Environment.getExternalStorageDirectory().getAbsolutePath();
+            if (basePath != null && basePath.equals(p)) return "内部存储";
+            String trimmed = p.endsWith("/") && p.length() > 1 ? p.substring(0, p.length() - 1) : p;
+            int idx = trimmed.lastIndexOf('/');
+            String last = idx >= 0 ? trimmed.substring(idx + 1) : trimmed;
+            return last.isEmpty() ? p : last;
+        } catch (Throwable t) {
+            return "当前位置";
+        }
+    }
+
+    private void addCurrentBookmark() {
+        Location l = activeLocation();
+        if (l == null) {
+            Ui.toast(this, "当前没有可记录的位置");
+            return;
+        }
+        List<BookmarkStore.Item> list = BookmarkStore.loadBookmarks(this);
+        for (BookmarkStore.Item it : list) {
+            if (BookmarkStore.sameLocation(it.location, l)) {
+                Ui.toast(this, "该路径已在书签中：" + it.name);
+                if (moreOpen) populateMorePanel();
+                return;
+            }
+        }
+        BookmarkStore.Item it = new BookmarkStore.Item();
+        it.name = bookmarkNameFor(l);
+        it.location = BookmarkStore.copy(l);
+        list.add(it);
+        BookmarkStore.saveBookmarks(this, list);
+        Ui.toast(this, "已添加书签：" + it.name);
+        if (moreOpen) populateMorePanel();
+    }
+
+    private void recordCurrentAsStartup() {
+        Location l = activeLocation();
+        if (l == null) {
+            Ui.toast(this, "当前没有可记录的位置");
+            return;
+        }
+        BookmarkStore.saveStartup(this, BookmarkStore.copy(l));
+        Ui.toast(this, "已将当前路径设为开屏路径");
+        if (moreOpen) populateMorePanel();
+    }
+
+    private void clearStartupPath() {
+        BookmarkStore.clearStartup(this);
+        Ui.toast(this, "已恢复默认开屏路径");
+    }
+
+    private void openBookmarkSub() {
+        openRightSub(SUB_BOOKMARK, new PanelFill() {
+            @Override
+            public void fill(LinearLayout panel) {
+                fillBookmarkPanel(panel);
+            }
+        });
+    }
+
+    private void fillBookmarkPanel(final LinearLayout panel) {
+        panel.removeAllViews();
+        addSubHeader(panel, "书签文件夹", "点击书签在当前窗格打开", new Runnable() {
+            @Override
+            public void run() {
+                hideRightSub();
+            }
+        });
+        ScrollView sv = new ScrollView(this);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(Ui.dp(this, 10), Ui.dp(this, 4), Ui.dp(this, 10), Ui.dp(this, 24));
+        sv.addView(content, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        panel.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        addDrawerSection(content, "书签列表");
+        List<BookmarkStore.Item> list = BookmarkStore.loadBookmarks(this);
+        if (list.isEmpty()) {
+            content.addView(subNote("还没有书签。进入想要的文件夹后，在右上角「更多选项」点击「将当前路径新增为书签」，就会出现在这里。"));
+        } else {
+            for (int i = 0; i < list.size(); i++) {
+                final int idx = i;
+                final BookmarkStore.Item it = list.get(i);
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setBackground(Ui.roundBg(Ui.dark ? 0xFF1E2126 : 0xFFFFFFFF, Ui.COLOR_DIVIDER, 0, this));
+                row.setPadding(Ui.dp(this, 10), Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8));
+                LinearLayout textBox = new LinearLayout(this);
+                textBox.setOrientation(LinearLayout.VERTICAL);
+                TextView nameTv = new TextView(this);
+                nameTv.setText(it.name);
+                nameTv.setTextSize(13f);
+                nameTv.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                nameTv.setTextColor(Ui.COLOR_TEXT);
+                nameTv.setSingleLine(true);
+                nameTv.setEllipsize(TextUtils.TruncateAt.END);
+                textBox.addView(nameTv);
+                TextView pathTv = new TextView(this);
+                pathTv.setText(it.location == null ? "" : it.location.title());
+                pathTv.setTextSize(10.5f);
+                pathTv.setTextColor(Ui.COLOR_SUB);
+                pathTv.setSingleLine(true);
+                pathTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+                textBox.addView(pathTv);
+                row.addView(textBox, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                TextView del = new TextView(this);
+                del.setText("删除");
+                del.setTextSize(11.5f);
+                del.setTextColor(Ui.COLOR_PRIMARY);
+                del.setPadding(Ui.dp(this, 10), Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8));
+                del.setClickable(true);
+                del.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        List<BookmarkStore.Item> curList = BookmarkStore.loadBookmarks(MainActivity.this);
+                        if (idx >= 0 && idx < curList.size()) {
+                            BookmarkStore.Item removed = curList.remove(idx);
+                            BookmarkStore.saveBookmarks(MainActivity.this, curList);
+                            Ui.toast(MainActivity.this, "已删除书签：" + removed.name);
+                        }
+                        fillBookmarkPanel(panel);
+                    }
+                });
+                row.addView(del, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                row.setClickable(true);
+                row.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        closeAllPanelsNow();
+                        if (active == null) active = left;
+                        exitLibrary();
+                        if (active != null && it.location != null) active.setLocation(BookmarkStore.copy(it.location));
+                    }
+                });
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rlp.topMargin = Ui.dp(this, 5);
+                content.addView(row, rlp);
+            }
+        }
+        content.addView(subNote("书签只记录位置，不会移动或复制文件；点击书签会在当前活动窗格打开。"));
+    }
+
+    // ==================== 网络位置（SMB / FTP / FTPS / WebDAV）二级面板 ====================
+
+    private void networkMenu(View anchor) {
+        openNetworkSub();
+    }
+
+    private void openNetworkSub() {
+        openRightSub(SUB_NETWORK, new PanelFill() {
+            @Override
+            public void fill(LinearLayout panel) {
+                fillNetworkSub(panel);
+            }
+        });
+    }
+
+    private void showNetworkSubContent(final LinearLayout panel) {
+        addSubHeader(panel, "网络位置", "SMB / FTP / FTPS / WebDAV", new Runnable() {
+            @Override
+            public void run() {
+                hideRightSub();
+            }
+        });
+        ScrollView sv = new ScrollView(this);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(Ui.dp(this, 10), Ui.dp(this, 4), Ui.dp(this, 10), Ui.dp(this, 20));
+        sv.addView(content, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        panel.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        addDrawerSection(content, "SMB 局域网");
+        addDrawerItemAngular(content, "扫描局域网设备（SMB 445）", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startLanScanInPanel();
+            }
+        });
+        addDrawerItemAngular(content, "添加 SMB 服务器", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openSmbServerForm(null, null);
+            }
+        });
+
+        addDrawerSection(content, "FTP / FTPS");
+        addDrawerItemAngular(content, "添加 FTP 服务器", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openNetServerForm(NetManager.PROTO_FTP, null);
+            }
+        });
+        addDrawerItemAngular(content, "添加 FTPS (TLS) 服务器", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openNetServerForm(NetManager.PROTO_FTPS, null);
+            }
+        });
+
+        addDrawerSection(content, "WebDAV");
+        addDrawerItemAngular(content, "添加 WebDAV 服务器 (HTTP)", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openNetServerForm(NetManager.PROTO_WEBDAV, null);
+            }
+        });
+        addDrawerItemAngular(content, "添加 WebDAV 服务器 (HTTPS)", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openNetServerForm(NetManager.PROTO_WEBDAVS, null);
+            }
+        });
+
+        addDrawerSection(content, "管理");
+        addDrawerItemAngular(content, "管理已保存的服务器", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openServerManageSub();
+            }
+        });
+        addDrawerItemAngular(content, "打开网络根目录", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                closeAllPanelsNow();
+                exitLibrary();
+                if (active != null) active.setLocation(Location.smbRoot());
+            }
+        });
+        content.addView(subNote("SMB 支持 SMB2/SMB3 局域网扫描；FTP 支持匿名或账号密码；FTPS 为显式 TLS；WebDAV 支持 HTTP 与 HTTPS。"));
+    }
+
+    private void fillNetworkSub(final LinearLayout panel) {
+        showNetworkSubContent(panel);
+    }
+
+    private void manageServers() {
+        openServerManageSub();
+    }
+
+    private void openServerManageSub() {
+        replaceRightSub(SUB_NET_MANAGE, new PanelFill() {
+            @Override
+            public void fill(LinearLayout panel) {
+                fillServerManageSub(panel);
+            }
+        });
+    }
+
+    private void fillServerManageSub(final LinearLayout panel) {
+        panel.removeAllViews();
+        addSubHeader(panel, "已保存的服务器", "点击打开；删除用下方入口", new Runnable() {
+            @Override
+            public void run() {
+                replaceRightSub(SUB_NETWORK, new PanelFill() {
+                    @Override
+                    public void fill(LinearLayout p) {
+                        fillNetworkSub(p);
+                    }
+                });
+            }
+        });
+        ScrollView sv = new ScrollView(this);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(Ui.dp(this, 10), Ui.dp(this, 4), Ui.dp(this, 10), Ui.dp(this, 20));
+        sv.addView(content, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        panel.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        final List<Object> refs = new ArrayList<>();
+        final List<String> labels = new ArrayList<>();
+        for (SmbManager.Server s : SmbManager.servers()) {
+            refs.add(s);
+            labels.add(s.label() + "  ·  SMB  ·  " + s.host);
+        }
+        for (NetManager.Server s : NetManager.servers()) {
+            refs.add(s);
+            labels.add(s.label() + "  ·  " + NetManager.protoName(s.proto) + "  ·  " + NetManager.hostPort(s));
+        }
+        if (labels.isEmpty()) {
+            content.addView(subNote("还没有保存的网络服务器。返回上一级选择「添加 SMB / FTP / FTPS / WebDAV 服务器」即可添加。"));
+            return;
+        }
+        addDrawerSection(content, "打开服务器");
+        for (int i = 0; i < refs.size(); i++) {
+            final Object o = refs.get(i);
+            addDrawerItemAngular(content, labels.get(i), false, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    closeAllPanelsNow();
+                    if (active == null) active = left;
+                    if (active == null) return;
+                    if (o instanceof SmbManager.Server) {
+                        exitLibrary();
+                        active.setLocation(Location.smbServer(((SmbManager.Server) o).id));
+                    } else {
+                        NetManager.Server s = (NetManager.Server) o;
+                        exitLibrary();
+                        active.setLocation(Location.netShare(s.proto, s.id, "", "/"));
+                    }
+                }
+            });
+        }
+        addDrawerSection(content, "删除服务器");
+        for (int i = 0; i < refs.size(); i++) {
+            final Object o = refs.get(i);
+            addDrawerItemAngular(content, "删除 · " + labels.get(i), false, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (o instanceof SmbManager.Server) SmbManager.remove(MainActivity.this, ((SmbManager.Server) o).id);
+                    else NetManager.remove(MainActivity.this, ((NetManager.Server) o).id);
+                    Ui.toast(MainActivity.this, "已删除");
+                    if (active != null && active.loc != null && active.loc.type >= Location.SMB_ROOT) active.load();
+                    replaceRightSub(SUB_NET_MANAGE, new PanelFill() {
+                        @Override
+                        public void fill(LinearLayout p) {
+                            fillServerManageSub(p);
+                        }
+                    });
+                }
+            });
+        }
+    }
+
+    private void addNetServerDialog(final int proto, final String editId) {
+        openNetServerForm(proto, editId);
+    }
+
+    private void openNetServerForm(final int proto, final String editId) {
+        replaceRightSub(SUB_NET_FORM, new PanelFill() {
+            @Override
+            public void fill(LinearLayout panel) {
+                fillNetServerForm(panel, proto, editId);
+            }
+        });
+    }
+
+    private void fillNetServerForm(final LinearLayout panel, final int proto, final String editId) {
+        panel.removeAllViews();
+        final NetManager.Server editing = editId == null ? null : NetManager.find(editId);
+        addSubHeader(panel, (editing == null ? "添加 " : "编辑 ") + NetManager.protoLongName(proto) + " 服务器",
+                "保存后可在「打开网络根目录」中看到", new Runnable() {
+                    @Override
+                    public void run() {
+                        replaceRightSub(SUB_NETWORK, new PanelFill() {
+                            @Override
+                            public void fill(LinearLayout p) {
+                                fillNetworkSub(p);
+                            }
+                        });
+                    }
+                });
+        ScrollView sv = new ScrollView(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(Ui.dp(this, 14), Ui.dp(this, 6), Ui.dp(this, 14), Ui.dp(this, 22));
+        sv.addView(box, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        panel.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        final EditText etName = addEdit(box, "名称（可选，如：家里的 NAS）", editing == null ? "" : editing.name, InputType.TYPE_CLASS_TEXT);
+        final EditText etHost = addEdit(box, "主机 / IP（如 192.168.1.100）", editing == null ? "" : editing.host, InputType.TYPE_CLASS_TEXT);
+        final EditText etPort = addEdit(box, "端口（留空默认 " + NetManager.defaultPort(proto) + "）", editing != null && editing.port > 0 ? String.valueOf(editing.port) : "", InputType.TYPE_CLASS_NUMBER);
+        final EditText etPath = addEdit(box, (proto == NetManager.PROTO_WEBDAV || proto == NetManager.PROTO_WEBDAVS)
+                ? "起始路径（如 /dav 或 /，可留空）" : "起始目录（如 /public 或 /，可留空）", editing == null ? "" : editing.path, InputType.TYPE_CLASS_TEXT);
+        final EditText etUser = addEdit(box, "用户名（可留空=匿名/无认证）", editing == null ? "" : editing.user, InputType.TYPE_CLASS_TEXT);
+        final EditText etPass = addEdit(box, "密码 / 应用密码", editing == null ? "" : editing.pass, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        if (proto == NetManager.PROTO_FTPS) {
+            box.addView(subNote("FTPS 使用显式 TLS（AUTH TLS，常见端口 21）；WebDAV HTTPS 使用 TLS 加密。"));
+        }
+
+        addPanelButton(box, "保存", true, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String raw = etHost.getText().toString().trim();
+                if (raw.isEmpty()) {
+                    Ui.toast(MainActivity.this, "主机/IP 不能为空");
+                    return;
+                }
+                String lower = raw.toLowerCase(Locale.ROOT);
+                int schemeIdx = lower.indexOf("://");
+                if (schemeIdx >= 0) raw = raw.substring(schemeIdx + 3);
+                int slash = raw.indexOf('/');
+                if (slash >= 0) raw = raw.substring(0, slash);
+                int port = 0;
+                String portStr = etPort.getText().toString().trim();
+                if (!portStr.isEmpty()) {
+                    try {
+                        port = Integer.parseInt(portStr);
+                    } catch (Exception e) {
+                        Ui.toast(MainActivity.this, "端口格式不正确");
+                        return;
+                    }
+                    if (port < 1 || port > 65535) {
+                        Ui.toast(MainActivity.this, "端口范围应为 1-65535");
+                        return;
+                    }
+                }
+                String host = raw;
+                int firstColon = raw.indexOf(':');
+                int lastColon = raw.lastIndexOf(':');
+                if (firstColon > 0 && firstColon == lastColon) {
+                    String h = raw.substring(0, firstColon);
+                    String p = raw.substring(firstColon + 1);
+                    try {
+                        int pv = Integer.parseInt(p);
+                        if (pv > 0 && pv <= 65535) {
+                            host = h;
+                            if (port == 0) port = pv;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+                host = host.trim();
+                if (host.isEmpty()) {
+                    Ui.toast(MainActivity.this, "主机/IP 不能为空");
+                    return;
+                }
+                String path = etPath.getText().toString().trim();
+                if (path.isEmpty()) path = "/";
+                if (!path.startsWith("/")) path = "/" + path;
+                path = Location.norm(path);
+
+                NetManager.Server s = new NetManager.Server();
+                s.id = editing == null ? null : editing.id;
+                s.name = etName.getText().toString().trim();
+                s.proto = proto;
+                s.host = host;
+                s.port = port;
+                s.path = path;
+                s.user = etUser.getText().toString().trim();
+                s.pass = etPass.getText().toString();
+                NetManager.put(MainActivity.this, s);
+                Ui.toast(MainActivity.this, "已保存，可在「网络位置」中打开");
+                if (active != null && active.loc != null && active.loc.type >= Location.SMB_ROOT) active.load();
+                replaceRightSub(SUB_NETWORK, new PanelFill() {
+                    @Override
+                    public void fill(LinearLayout p) {
+                        fillNetworkSub(p);
+                    }
+                });
+            }
+        });
+        if (editing != null) {
+            addPanelButton(box, "删除该服务器", false, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    NetManager.remove(MainActivity.this, editing.id);
+                    Ui.toast(MainActivity.this, "已删除");
+                    if (active != null && active.loc != null && active.loc.type >= Location.SMB_ROOT) active.load();
+                    replaceRightSub(SUB_NETWORK, new PanelFill() {
+                        @Override
+                        public void fill(LinearLayout p) {
+                            fillNetworkSub(p);
+                        }
+                    });
+                }
+            });
+        }
+    }
+
+    private void addServerDialog(final String prefillHost, final String editId) {
+        openSmbServerForm(prefillHost, editId);
+    }
+
+    private void openSmbServerForm(final String prefillHost, final String editId) {
+        replaceRightSub(SUB_SMB_FORM, new PanelFill() {
+            @Override
+            public void fill(LinearLayout panel) {
+                fillSmbServerForm(panel, prefillHost, editId);
+            }
+        });
+    }
+
+    private void fillSmbServerForm(final LinearLayout panel, final String prefillHost, final String editId) {
+        panel.removeAllViews();
+        final SmbManager.Server editing = editId == null ? null : SmbManager.find(editId);
+        addSubHeader(panel, editing == null ? "添加 SMB 服务器" : "编辑 SMB 服务器", "局域网 SMB2 / SMB3 共享", new Runnable() {
+            @Override
+            public void run() {
+                replaceRightSub(SUB_NETWORK, new PanelFill() {
+                    @Override
+                    public void fill(LinearLayout p) {
+                        fillNetworkSub(p);
+                    }
+                });
+            }
+        });
+        ScrollView sv = new ScrollView(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(Ui.dp(this, 14), Ui.dp(this, 6), Ui.dp(this, 14), Ui.dp(this, 22));
+        sv.addView(box, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        panel.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        final EditText etName = addEdit(box, "名称（可选，如：书房电脑）", editing == null ? "" : editing.name, InputType.TYPE_CLASS_TEXT);
+        final EditText etHost = addEdit(box, "主机 / IP（如 192.168.1.100）", prefillHost != null ? prefillHost : (editing == null ? "" : editing.host), InputType.TYPE_CLASS_TEXT);
+        final EditText etShare = addEdit(box, "共享名（可留空，进入后再选共享）", editing == null ? "" : editing.share, InputType.TYPE_CLASS_TEXT);
+        final EditText etUser = addEdit(box, "用户名（留空 = 匿名/访客）", editing == null ? "" : editing.user, InputType.TYPE_CLASS_TEXT);
+        final EditText etPass = addEdit(box, "密码", editing == null ? "" : editing.pass, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        final EditText etDomain = addEdit(box, "域（可选，一般留空）", editing == null ? "" : editing.domain, InputType.TYPE_CLASS_TEXT);
+
+        addPanelButton(box, "保存", true, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String host = etHost.getText().toString().trim();
+                if (host.isEmpty()) {
+                    Ui.toast(MainActivity.this, "主机/IP 不能为空");
+                    return;
+                }
+                if (host.startsWith("smb://")) host = host.substring(6);
+                while (host.endsWith("/")) host = host.substring(0, host.length() - 1);
+                SmbManager.Server s = new SmbManager.Server();
+                s.id = editing == null ? null : editing.id;
+                s.name = etName.getText().toString().trim();
+                s.host = host;
+                s.share = etShare.getText().toString().trim();
+                s.user = etUser.getText().toString().trim();
+                s.pass = etPass.getText().toString();
+                s.domain = etDomain.getText().toString().trim();
+                SmbManager.put(MainActivity.this, s);
+                Ui.toast(MainActivity.this, "已保存，可在「网络根目录」中打开");
+                if (active != null && active.loc != null && active.loc.type >= Location.SMB_ROOT) active.load();
+                replaceRightSub(SUB_NETWORK, new PanelFill() {
+                    @Override
+                    public void fill(LinearLayout p) {
+                        fillNetworkSub(p);
+                    }
+                });
+            }
+        });
+        if (editing != null) {
+            addPanelButton(box, "删除该服务器", false, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    SmbManager.remove(MainActivity.this, editing.id);
+                    Ui.toast(MainActivity.this, "已删除");
+                    if (active != null && active.loc != null && active.loc.type >= Location.SMB_ROOT) active.load();
+                    replaceRightSub(SUB_NETWORK, new PanelFill() {
+                        @Override
+                        public void fill(LinearLayout p) {
+                            fillNetworkSub(p);
+                        }
+                    });
+                }
+            });
+        }
+    }
+
+    private EditText addEdit(LinearLayout box, String hint, String value, int inputType) {
+        EditText et = new EditText(this);
+        et.setHint(hint);
+        et.setText(value == null ? "" : value);
+        et.setSingleLine(true);
+        et.setTextSize(12.5f);
+        et.setTextColor(Ui.COLOR_TEXT);
+        et.setHintTextColor(Ui.COLOR_SUB);
+        et.setInputType(inputType);
+        et.setPadding(Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10));
+        et.setBackground(Ui.roundBg(Ui.dark ? 0xFF121418 : 0xFFFFFFFF, Ui.COLOR_DIVIDER, 0, this));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = Ui.dp(this, 8);
+        box.addView(et, lp);
+        return et;
+    }
+
+    private String localIp() {
+        try {
+            Enumeration<NetworkInterface> nis = NetworkInterface.getNetworkInterfaces();
+            String fallback = null;
+            while (nis != null && nis.hasMoreElements()) {
+                NetworkInterface ni = nis.nextElement();
+                if (!ni.isUp() || ni.isLoopback()) continue;
+                Enumeration<InetAddress> addrs = ni.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    InetAddress a = addrs.nextElement();
+                    if (a instanceof Inet4Address && a.isSiteLocalAddress()) {
+                        String name = ni.getName().toLowerCase(Locale.ROOT);
+                        if (name.startsWith("wlan") || name.startsWith("eth") || name.startsWith("en")) return a.getHostAddress();
+                        if (fallback == null) fallback = a.getHostAddress();
+                    }
+                }
+            }
+            return fallback;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private void scanLan() {
+        startLanScanInPanel();
+    }
+
+    /** 局域网扫描：在右侧二级面板内显示进度与结果，不弹居中窗口 */
+    private void startLanScanInPanel() {
+        final String ip = localIp();
+        if (ip == null) {
+            Ui.toast(this, "未检测到局域网连接，请先连接 WiFi");
+            return;
+        }
+        final String prefix = ip.substring(0, ip.lastIndexOf('.'));
+        final int selfLast = Integer.parseInt(ip.substring(ip.lastIndexOf('.') + 1));
+        replaceRightSub(SUB_SCAN, new PanelFill() {
+            @Override
+            public void fill(LinearLayout panel) {
+                fillScanProgress(panel, prefix);
+            }
+        });
+
+        bg.execute(new Runnable() {
+            @Override
+            public void run() {
+                final List<String> open = Collections.synchronizedList(new ArrayList<String>());
+                ExecutorService ex = Executors.newFixedThreadPool(32);
+                final CountDownLatch latch = new CountDownLatch(254);
+                for (int i = 1; i <= 254; i++) {
+                    final int last = i;
+                    if (last == selfLast) {
+                        latch.countDown();
+                        continue;
+                    }
+                    ex.execute(new Runnable() {
+                        @Override
+                        public void run() {
+                            Socket so = null;
+                            try {
+                                so = new Socket();
+                                so.connect(new InetSocketAddress(prefix + "." + last, 445), 350);
+                                open.add(prefix + "." + last);
+                            } catch (Throwable ignored) {
+                            } finally {
+                                if (so != null) try {
+                                    so.close();
+                                } catch (Throwable ignored) {
+                                }
+                                latch.countDown();
+                            }
+                        }
+                    });
+                }
+                try {
+                    latch.await(30, TimeUnit.SECONDS);
+                } catch (Throwable ignored) {
+                }
+                ex.shutdownNow();
+                final List<String> found = new ArrayList<>();
+                synchronized (open) {
+                    found.addAll(open);
+                }
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (isFinishing()) return;
+                        if (!rightSubOpen || !SUB_SCAN.equals(rightSubKind) || rightSubPanel == null) return;
+                        fillScanResults(rightSubPanel, found);
+                    }
+                });
+            }
+        });
+    }
+
+    private void fillScanProgress(LinearLayout panel, String prefix) {
+        panel.removeAllViews();
+        addSubHeader(panel, "扫描局域网", "SMB 445 端口", new Runnable() {
+            @Override
+            public void run() {
+                replaceRightSub(SUB_NETWORK, new PanelFill() {
+                    @Override
+                    public void fill(LinearLayout p) {
+                        fillNetworkSub(p);
+                    }
+                });
+            }
+        });
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER_HORIZONTAL);
+        content.setPadding(Ui.dp(this, 18), Ui.dp(this, 36), Ui.dp(this, 18), Ui.dp(this, 18));
+        ProgressBar spin = new ProgressBar(this, null, android.R.attr.progressBarStyleSmall);
+        spin.setIndeterminate(true);
+        try {
+            spin.setIndeterminateTintList(ColorStateList.valueOf(Ui.COLOR_PRIMARY));
+        } catch (Throwable ignored) {
+        }
+        content.addView(spin, new LinearLayout.LayoutParams(Ui.dp(this, 28), Ui.dp(this, 28)));
+        TextView tv = subNote("正在扫描 " + prefix + ".1 ~ 254 的 445 端口…\n请保持 WiFi 连接，扫描完成后结果会列在这里");
+        tv.setGravity(Gravity.CENTER);
+        content.addView(tv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        panel.addView(content, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    private void fillScanResults(final LinearLayout panel, final List<String> found) {
+        panel.removeAllViews();
+        addSubHeader(panel, "扫描结果", "发现 " + found.size() + " 台设备", new Runnable() {
+            @Override
+            public void run() {
+                replaceRightSub(SUB_NETWORK, new PanelFill() {
+                    @Override
+                    public void fill(LinearLayout p) {
+                        fillNetworkSub(p);
+                    }
+                });
+            }
+        });
+        ScrollView sv = new ScrollView(this);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(Ui.dp(this, 10), Ui.dp(this, 6), Ui.dp(this, 10), Ui.dp(this, 20));
+        sv.addView(content, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        panel.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        if (found.isEmpty()) {
+            content.addView(subNote("未发现开启 SMB(445) 的设备：确认电脑已开启文件共享、与手机处于同一 WiFi、防火墙放行 445 端口。"));
+        } else {
+            addDrawerSection(content, "发现 " + found.size() + " 台设备（点击添加）");
+            for (int i = 0; i < found.size(); i++) {
+                final String host = found.get(i);
+                addDrawerItemAngular(content, host + "   (445 开放)", false, new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        openSmbServerForm(host, null);
+                    }
+                });
+            }
+        }
+        addPanelButton(content, "重新扫描", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startLanScanInPanel();
+            }
+        });
+    }
+
+    // ==================== 通用输入弹窗 / 任务进度 ====================
+
+    private interface OnInput {
+        void onInput(String text);
+    }
+
+    private void inputDialog(String title, String defValue, final OnInput cb) {
+        final EditText et = new EditText(this);
+        et.setText(defValue == null ? "" : defValue);
+        et.setSingleLine(true);
+        et.setSelectAllOnFocus(true);
+        FrameLayout wrap = new FrameLayout(this);
+        wrap.setPadding(Ui.dp(this, 20), Ui.dp(this, 10), Ui.dp(this, 20), Ui.dp(this, 4));
+        wrap.addView(et, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setView(wrap)
+                .setPositiveButton("确定", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        cb.onInput(et.getText().toString());
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private interface Task {
+        String run(ZipUtil.Progress prog);
+    }
+
+    private void runTask(String title, boolean determinate, final String doneMsg, final Task task, final Runnable onSuccess) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(Ui.dp(this, 22), Ui.dp(this, 18), Ui.dp(this, 22), Ui.dp(this, 14));
+        final TextView msg = new TextView(this);
+        msg.setText("准备中…");
+        msg.setTextSize(12);
+        msg.setTextColor(Ui.COLOR_TEXT);
+        box.addView(msg);
+        final ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(1000);
+        if (determinate) bar.setIndeterminate(true); // 等待第一个进度再切确定进度
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(this, 6));
+        blp.topMargin = Ui.dp(this, 12);
+        box.addView(bar, blp);
+
+        taskCancelled = false;
+        final AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setView(box)
+                .setNegativeButton("取消", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        taskCancelled = true;
+                        msg.setText("正在取消…");
+                    }
+                })
+                .setCancelable(false)
+                .create();
+        try {
+            dlg.show();
+        } catch (Throwable ignored) {
+        }
+        final boolean[] cancelledShown = {false};
+        final Runnable cancelWatch = new Runnable() {
+            @Override
+            public void run() {
+                if (taskCancelled && !cancelledShown[0] && !isFinishing()) {
+                    cancelledShown[0] = true;
+                    msg.setText("正在取消…");
+                }
+                ui.postDelayed(this, 200);
+            }
+        };
+        ui.postDelayed(cancelWatch, 200);
+        final boolean[] gotProgress = {false};
+        final long[] lastPost = {0};
+        final ZipUtil.Progress prog = new ZipUtil.Progress() {
+            @Override
+            public void onProgress(final String message, final long done, final long total) {
+                long now = System.currentTimeMillis();
+                boolean force = done < 0 || total <= 0 || (total > 0 && done >= total);
+                if (!force && now - lastPost[0] < 90) return;
+                lastPost[0] = now;
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (isFinishing()) return;
+                        msg.setText(message == null ? "" : message);
+                        if (done > 0 && total > 0) {
+                            gotProgress[0] = true;
+                            bar.setIndeterminate(false);
+                            bar.setProgress((int) Math.min(1000, done * 1000 / total));
+                        }
+                    }
+                });
+            }
+        };
+        bg.execute(new Runnable() {
+            @Override
+            public void run() {
+                String res;
+                try {
+                    res = task.run(prog);
+                } catch (Throwable t) {
+                    res = "出错: " + (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
+                }
+                final String fres = res;
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (isFinishing()) return;
+                        ui.removeCallbacks(cancelWatch);
+                        try {
+                            dlg.dismiss();
+                        } catch (Throwable ignored) {
+                        }
+                        if (taskCancelled || "已取消".equals(fres)) {
+                            Ui.toast(MainActivity.this, "已取消");
+                            refreshBottomBar();
+                            return;
+                        }
+                        if (fres != null) {
+                            new AlertDialog.Builder(MainActivity.this)
+                                    .setTitle("操作失败")
+                                    .setMessage(fres)
+                                    .setPositiveButton("好", null)
+                                    .show();
+                        } else {
+                            if (doneMsg != null) Ui.toast(MainActivity.this, doneMsg);
+                            if (onSuccess != null) {
+                                try {
+                                    onSuccess.run();
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                            refreshBottomBar();
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private void reloadPanes() {
+        if (left != null) left.load();
+        if (right != null) right.load();
+    }
+
+    // ==================== 文件操作实现（后台线程调用） ====================
+
+    private static File ensureDir(File d) {
+        if (!d.exists()) d.mkdirs();
+        return d;
+    }
+
+    /** 打开 FTP / FTPS / WebDAV 文件：下载到缓存后按类型打开（内置查看器优先，其次系统应用） */
+    private void openNetFile(final Pane p, final FileItem it) {
+        if (it == null || it.isDir) return;
+        taskResultFile = null;
+        runTask("正在下载 " + it.name, true, "已下载", new Task() {
+            @Override
+            public String run(ZipUtil.Progress prog) {
+                try {
+                    taskResultFile = downloadNetFileOrThrow(it, prog);
+                    return null;
+                } catch (Throwable t) {
+                    taskResultFile = null;
+                    String m = t.getMessage();
+                    if (m == null || m.isEmpty()) m = t.getClass().getSimpleName();
+                    return "下载失败：" + m;
+                }
+            }
+        }, new Runnable() {
+            @Override
+            public void run() {
+                if (taskResultFile == null) return;
+                if (openBuiltInFile(taskResultFile, it.name)) return;
+                openLocalFile(taskResultFile);
+            }
+        });
+    }
+
+    private File downloadNetFileOrThrow(final FileItem it, ZipUtil.Progress p) throws Exception {
+        NetManager.Server s = NetManager.find(it.serverId);
+        if (s == null) throw new IOException("找不到服务器配置，请重新添加");
+        File dir = ensureDir(new File(getCacheDir(), "netview/" + s.id));
+        String safe = it.name == null ? "net_file" : it.name.replace('/', '_').replace('\\', '_').replace('\0', '_');
+        File out = new File(dir, safe);
+        try {
+            NetManager.download(s, it.path, out, p);
+            return out;
+        } catch (Exception e) {
+            try { out.delete(); } catch (Throwable ignored) {}
+            throw e;
+        }
+    }
+
+    private File downloadRemoteFile(FileItem it, ZipUtil.Progress p) {
+        SmbManager.Server s = SmbManager.find(it.serverId);
+        if (s == null) return null;
+        File dir = ensureDir(new File(getCacheDir(), "remote"));
+        String name = it.name.replace('/', '_').replace('\\', '_');
+        File out = new File(dir, name);
+        long total = it.size;
+        long done = 0;
+        long last = 0;
+        try (InputStream in = SmbManager.file(s, it.share, it.path).getInputStream();
+             OutputStream os = new FileOutputStream(out)) {
+            byte[] buf = new byte[64 * 1024];
+            int r;
+            while ((r = in.read(buf)) > 0) {
+                if (taskCancelled) {
+                    os.close();
+                    out.delete();
+                    return null;
+                }
+                os.write(buf, 0, r);
+                done += r;
+                if (p != null && System.currentTimeMillis() - last > 100) {
+                    last = System.currentTimeMillis();
+                    p.onProgress("下载 " + it.name + "  " + Ui.fmtSize(done) + " / " + Ui.fmtSize(total), done, total);
+                }
+            }
+            return out;
+        } catch (Throwable t) {
+            out.delete();
+            return null;
+        }
+    }
+
+    /** 复制一个条目到本地目录，返回 null 成功 */
+    private String copyToLocal(final FileItem it, File destDir, ZipUtil.Progress p) {
+        if (it.netProto > 0) {
+            NetManager.Server s = NetManager.find(it.serverId);
+            if (s == null) return "找不到服务器配置";
+            File out = new File(destDir, it.name);
+            if (it.isDir) {
+                if (!out.exists() && !out.mkdirs()) return "无法创建目录: " + out;
+                try {
+                    List<FileItem> children = NetManager.list(s, it.path);
+                    for (FileItem c : children) {
+                        String e = copyToLocal(c, out, p);
+                        if (e != null) return e;
+                    }
+                } catch (Exception e) {
+                    return "读取远程目录失败: " + it.name + " - " + e.getMessage();
+                }
+                return null;
+            }
+            try {
+                NetManager.download(s, it.path, out, p);
+                return null;
+            } catch (Exception e) {
+                out.delete();
+                return "复制失败: " + it.name + " - " + e.getMessage();
+            }
+        }
+        if (it.isSmb) {
+            SmbManager.Server s = SmbManager.find(it.serverId);
+            if (s == null) return "找不到 SMB 服务器配置";
+            File out = new File(destDir, it.name);
+            if (it.isDir) {
+                if (!out.exists() && !out.mkdirs()) return "无法创建目录: " + out;
+                try {
+                    List<FileItem> children = SmbManager.list(s, it.share, it.path);
+                    for (FileItem c : children) {
+                        String e = copyToLocal(c, out, p);
+                        if (e != null) return e;
+                    }
+                } catch (Exception e) {
+                    return "读取远程目录失败: " + it.name + " - " + e.getMessage();
+                }
+                return null;
+            }
+            long last = 0;
+            long done = 0;
+            try (InputStream in = SmbManager.file(s, it.share, it.path).getInputStream();
+                 OutputStream os = new FileOutputStream(out)) {
+                byte[] buf = new byte[64 * 1024];
+                int r;
+                while ((r = in.read(buf)) > 0) {
+                    os.write(buf, 0, r);
+                    done += r;
+                    if (p != null && System.currentTimeMillis() - last > 100) {
+                        last = System.currentTimeMillis();
+                        p.onProgress("正在复制 " + it.name + "  " + Ui.fmtSize(done), done, it.size);
+                    }
+                }
+                return null;
+            } catch (Exception e) {
+                out.delete();
+                return "复制失败: " + it.name + " - " + e.getMessage();
+            }
+        } else {
+            return copyLocalToLocal(new File(it.path), new File(destDir, it.name), p);
+        }
+    }
+
+    private String copyLocalToLocal(File src, File dst, ZipUtil.Progress p) {
+        try {
+            String sp = src.getCanonicalPath();
+            String dp = dst.getCanonicalPath();
+            if (sp.equals(dp)) return "源和目标是同一位置: " + src.getName();
+            if (src.isDirectory() && dp.startsWith(sp + File.separator)) {
+                return "不能把文件夹复制/移动进它自己的子目录: " + src.getName();
+            }
+        } catch (IOException ignored) {
+        }
+        if (src.isDirectory()) {
+            if (!dst.exists() && !dst.mkdirs()) return "无法创建目录: " + dst;
+            File[] cs = src.listFiles();
+            if (cs != null) {
+                for (File c : cs) {
+                    String e = copyLocalToLocal(c, new File(dst, c.getName()), p);
+                    if (e != null) return e;
+                }
+            }
+            return null;
+        }
+        try {
+            if (src.getCanonicalPath().equals(dst.getCanonicalPath())) return "源文件和目标文件相同: " + src.getName();
+        } catch (IOException ignored) {
+        }
+        if (dst.exists()) dst.delete();
+        File parent = dst.getParentFile();
+        if (parent != null) parent.mkdirs();
+        long last = 0;
+        long done = 0;
+        try (InputStream in = new FileInputStream(src); OutputStream os = new FileOutputStream(dst)) {
+            byte[] buf = new byte[64 * 1024];
+            int r;
+            while ((r = in.read(buf)) > 0) {
+                os.write(buf, 0, r);
+                done += r;
+                if (p != null && System.currentTimeMillis() - last > 120) {
+                    last = System.currentTimeMillis();
+                    p.onProgress("正在复制 " + src.getName(), done, src.length());
+                }
+            }
+            dst.setLastModified(src.lastModified());
+            return null;
+        } catch (Exception e) {
+            return "复制失败: " + src.getName() + " - " + e.getMessage();
+        }
+    }
+
+    /** 复制一个条目到 SMB 目录；destRelDir 以 / 开头结尾 */
+    private String copyToSmb(final FileItem it, SmbManager.Server ds, String dshare, String destRelDir, ZipUtil.Progress p) {
+        if (it.netProto > 0) return "暂不支持把 FTP/WebDAV 文件直接复制到 SMB，请先复制到本地";
+        String dir = Location.norm(destRelDir);
+        String targetRelEarly = dir + it.name + (it.isDir ? "/" : "");
+        if (it.path != null && it.path.equals(targetRelEarly)) {
+            return "源和目标是同一位置: " + it.name;
+        }
+        if (it.isSmb && it.isDir && targetRelEarly.startsWith(Location.norm(it.path))) {
+            return "不能把文件夹复制/移动进它自己的子目录: " + it.name;
+        }
+        if (it.isSmb) {
+            SmbManager.Server ss = SmbManager.find(it.serverId);
+            if (ss == null) return "找不到源 SMB 服务器配置";
+            String targetRel = dir + it.name + (it.isDir ? "/" : "");
+            try {
+                if (it.isDir) {
+                    SmbFile d = SmbManager.dir(ds, dshare, targetRel);
+                    if (!d.exists()) d.mkdirs();
+                    for (FileItem c : SmbManager.list(ss, it.share, it.path)) {
+                        String e = copyToSmb(c, ds, dshare, targetRel, p);
+                        if (e != null) return e;
+                    }
+                    return null;
+                }
+                return streamToSmb(SmbManager.file(ss, it.share, it.path).getInputStream(), SmbManager.file(ds, dshare, targetRel), it.name, it.size, p);
+            } catch (Exception e) {
+                return "复制失败: " + it.name + " - " + e.getMessage();
+            }
+        } else {
+            return copyLocalToSmb(new File(it.path), ds, dshare, dir, p);
+        }
+    }
+
+    /** 把本地文件/文件夹上传到 FTP / FTPS / WebDAV 目标目录 */
+    private String copyLocalToNet(File src, NetManager.Server ds, String destDirRel, ZipUtil.Progress p) {
+        try {
+            NetManager.uploadTree(ds, src, destDirRel, p);
+            return null;
+        } catch (Exception e) {
+            return "上传失败: " + src.getName() + " - " + e.getMessage();
+        }
+    }
+
+    private String copyLocalToSmb(File src, SmbManager.Server ds, String dshare, String destDirRel, ZipUtil.Progress p) {
+        String targetRel = destDirRel + src.getName() + (src.isDirectory() ? "/" : "");
+        try {
+            if (src.isDirectory()) {
+                SmbFile d = SmbManager.dir(ds, dshare, targetRel);
+                if (!d.exists()) d.mkdirs();
+                File[] cs = src.listFiles();
+                if (cs != null) {
+                    for (File c : cs) {
+                        String e = copyLocalToSmb(c, ds, dshare, targetRel, p);
+                        if (e != null) return e;
+                    }
+                }
+                return null;
+            }
+            return streamToSmb(new FileInputStream(src), SmbManager.file(ds, dshare, targetRel), src.getName(), src.length(), p);
+        } catch (Exception e) {
+            return "复制失败: " + src.getName() + " - " + e.getMessage();
+        }
+    }
+
+    private String streamToSmb(InputStream in, SmbFile dst, String name, long total, ZipUtil.Progress p) {
+        long last = 0, done = 0;
+        OutputStream os = null;
+        try {
+            os = dst.getOutputStream();
+            byte[] buf = new byte[64 * 1024];
+            int r;
+            while ((r = in.read(buf)) > 0) {
+                os.write(buf, 0, r);
+                done += r;
+                if (p != null && System.currentTimeMillis() - last > 100) {
+                    last = System.currentTimeMillis();
+                    p.onProgress("正在复制 " + name + "  " + Ui.fmtSize(done), done, total);
+                }
+            }
+            os.flush();
+            return null;
+        } catch (Exception e) {
+            return "写入远程失败: " + name + " - " + e.getMessage();
+        } finally {
+            try {
+                in.close();
+            } catch (Throwable ignored) {
+            }
+            try {
+                if (os != null) os.close();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private String deleteItem(FileItem it, ZipUtil.Progress p) {
+        if (it.netProto > 0) {
+            NetManager.Server s = NetManager.find(it.serverId);
+            if (s == null) return "找不到服务器配置";
+            try {
+                NetManager.delete(s, it.path, it.isDir);
+                return null;
+            } catch (Exception e) {
+                return "删除失败: " + it.name + " - " + e.getMessage();
+            }
+        }
+        if (it.isSmb) {
+            SmbManager.Server s = SmbManager.find(it.serverId);
+            if (s == null) return "找不到 SMB 服务器配置";
+            try {
+                if (it.isDir) {
+                    for (FileItem c : SmbManager.list(s, it.share, it.path)) {
+                        String e = deleteItem(c, p);
+                        if (e != null) return e;
+                    }
+                    SmbManager.dir(s, it.share, it.path).delete();
+                } else {
+                    SmbManager.file(s, it.share, it.path).delete();
+                }
+                return null;
+            } catch (Exception e) {
+                return "删除失败: " + it.name + " - " + e.getMessage();
+            }
+        } else {
+            File f = new File(it.path);
+            if (RootShell.isGranted() && (!f.exists() || !f.canRead())) {
+                String re = RootShell.deletePath(it.path);
+                if (re == null) return null;
+                String le = deleteLocal(f);
+                return le == null ? null : re;
+            }
+            String e = deleteLocal(f);
+            if (e != null && RootShell.isGranted()) {
+                String re = RootShell.deletePath(it.path);
+                if (re == null) return null;
+            }
+            if ((e != null || needsRootRead(it.path)) && ShizukuShell.isGranted()) {
+                String se = ShizukuShell.deletePath(it.path);
+                if (se == null) return null;
+                return e == null ? se : e;
+            }
+            return e;
+        }
+    }
+
+    private String deleteLocal(File f) {
+        if (f.isDirectory()) {
+            File[] cs = f.listFiles();
+            if (cs != null) {
+                for (File c : cs) {
+                    String e = deleteLocal(c);
+                    if (e != null) return e;
+                }
+            }
+        }
+        if (!f.delete()) return "删除失败: " + f.getName();
+        return null;
+    }
+
+    private String renameItem(FileItem it, String newName) {
+        if (it.netProto > 0) {
+            NetManager.Server s = NetManager.find(it.serverId);
+            if (s == null) return "找不到服务器配置";
+            try {
+                String parent;
+                if (it.isDir) {
+                    String p = it.path.substring(0, it.path.length() - 1);
+                    int i = p.lastIndexOf('/');
+                    parent = i <= 0 ? "/" : p.substring(0, i + 1);
+                } else {
+                    int i = it.path.lastIndexOf('/');
+                    parent = i <= 0 ? "/" : it.path.substring(0, i + 1);
+                }
+                try {
+                    for (FileItem x : NetManager.list(s, parent)) {
+                        if (x.name != null && x.name.equals(newName)) return "已存在同名项目";
+                    }
+                } catch (Throwable ignored) {
+                }
+                String dst = parent + newName + (it.isDir ? "/" : "");
+                NetManager.rename(s, it.path, dst, it.isDir);
+                return null;
+            } catch (Exception e) {
+                return "重命名失败: " + e.getMessage();
+            }
+        }
+        if (it.isSmb) {
+            SmbManager.Server s = SmbManager.find(it.serverId);
+            if (s == null) return "找不到 SMB 服务器配置";
+            try {
+                String parent;
+                if (it.isDir) {
+                    String p = it.path.substring(0, it.path.length() - 1);
+                    int i = p.lastIndexOf('/');
+                    parent = i <= 0 ? "/" : p.substring(0, i + 1);
+                    SmbFile src = SmbManager.dir(s, it.share, it.path);
+                    SmbFile dst = SmbManager.dir(s, it.share, parent + newName + "/");
+                    if (dst.exists()) return "已存在同名项目";
+                    src.renameTo(dst);
+                } else {
+                    int i = it.path.lastIndexOf('/');
+                    parent = i <= 0 ? "/" : it.path.substring(0, i + 1);
+                    SmbFile src = SmbManager.file(s, it.share, it.path);
+                    SmbFile dst = SmbManager.file(s, it.share, parent + newName);
+                    if (dst.exists()) return "已存在同名项目";
+                    src.renameTo(dst);
+                }
+                return null;
+            } catch (Exception e) {
+                return "重命名失败: " + e.getMessage();
+            }
+        } else {
+            File src = new File(it.path);
+            File dst = new File(src.getParentFile(), newName);
+            if (RootShell.isGranted() && (!src.exists() || !src.canRead() || !src.getParentFile().canRead())) {
+                return RootShell.renamePath(it.path, dst.getAbsolutePath());
+            }
+            if (ShizukuShell.isGranted() && (needsRootRead(it.path) || !src.getParentFile().canWrite())) {
+                return ShizukuShell.renamePath(it.path, dst.getAbsolutePath());
+            }
+            if (dst.exists()) return "已存在同名项目";
+            if (!src.renameTo(dst)) {
+                if (RootShell.isGranted()) return RootShell.renamePath(it.path, dst.getAbsolutePath());
+                if (ShizukuShell.isGranted()) return ShizukuShell.renamePath(it.path, dst.getAbsolutePath());
+                return "重命名失败";
+            }
+            return null;
+        }
+    }
+
+    // ==================== 返回键 / 销毁 ====================
+
+    @Override
+    public void onBackPressed() {
+        if (leftSubOpen) {
+            hideLeftSub();
+            return;
+        }
+        if (rightSubOpen) {
+            hideRightSub();
+            return;
+        }
+        if (drawerOpen) {
+            hideDrawer();
+            return;
+        }
+        if (moreOpen) {
+            hideMorePanel();
+            return;
+        }
+        if (libraryOpen && library != null) {
+            if (library.handleBack()) return;
+            exitLibrary();
+            return;
+        }
+        if (active != null && active.closePreviewOverlay()) return;
+        if (active != null && active.adapter.selecting) {
+            active.adapter.clearSelection();
+            return;
+        }
+        if (active != null && active.goUp()) return;
+        super.onBackPressed();
+    }
+
+    @Override
+    protected void onDestroy() {
+        unregisterShizukuListeners();
+        super.onDestroy();
+        if (isFinishing() && !isChangingConfigurations()) {
+            // 临时 Root：退出应用即释放持久 su 会话
+            try { RootShell.release(); } catch (Throwable ignored) {}
+        }
+        try {
+            bg.shutdownNow();
+        } catch (Throwable ignored) {
+        }
+    }
+}

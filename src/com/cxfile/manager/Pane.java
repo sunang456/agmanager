@@ -69,6 +69,8 @@ public class Pane {
     public Location loc;
     private boolean gridMode = false;
     private int loadToken = 0;
+    /** 待定位并高亮的条目 key（从搜索结果「长按定位」时设置，下一次加载完成后生效） */
+    private String pendingRevealKey = null;
     /** 0名称↑ 1名称↓ 2大小↑ 3大小↓ 4时间↑ 5时间↓ 6类型↑ 7类型↓ */
     public int sortMode = 0;
 
@@ -965,6 +967,60 @@ public class Pane {
         }
     }
 
+    /** 切到某个目录并在列表加载完成后自动选中、滚到并高亮指定条目（搜索结果「长按 → 定位」用） */
+    public void revealInLocation(Location l, FileItem target) {
+        pendingRevealKey = target == null ? null : target.key();
+        setLocation(l);
+    }
+
+    private void applyPendingReveal() {
+        final String key = pendingRevealKey;
+        pendingRevealKey = null;
+        if (key == null || adapter == null) return;
+        int idx = -1;
+        for (int i = 0; i < adapter.getCount(); i++) {
+            FileItem f = (FileItem) adapter.getItem(i);
+            if (f != null && key.equals(f.key())) {
+                idx = i;
+                break;
+            }
+        }
+        if (idx < 0) {
+            act.ui.post(new Runnable() {
+                @Override
+                public void run() {
+                    Ui.toast(act, "该文件不在当前目录里（可能已被移动或删除）");
+                }
+            });
+            return;
+        }
+        adapter.selected.clear();
+        adapter.selected.add(key);
+        adapter.selecting = true;
+        adapter.notifyDataSetChanged();
+        final int p = idx;
+        final AbsListView target = gridMode ? grid : list;
+        if (target != null) {
+            target.post(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        if (gridMode) {
+                            // 九宫格：把该行放到视口靠上位置
+                            grid.setSelection(p);
+                        } else {
+                            // 单 / 双列表：把该行放到视口上部，保留一点上文
+                            list.setSelectionFromTop(p, Ui.dp(act, 56));
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+        }
+        act.onSelectionChanged(this);
+        refreshBigCard();
+    }
+
     public void setLocation(Location l) {
         if (l.type == Location.SMB_SERVER) {
             SmbManager.Server s = SmbManager.find(l.serverId);
@@ -1063,6 +1119,8 @@ public class Pane {
                                 refreshBigCard();
                                 // 同一个 UI 消息里立刻恢复滚动（数据刚换上去就定位，不等下一帧）
                                 if (fres != null) restoreScroll(scrollKey);
+                                // 搜索结果的「定位」：目录加载完成后选中并滚到该条目
+                                if (pendingRevealKey != null) applyPendingReveal();
                             } else if (ferr != null) {
                                 empty.setText("加载失败：" + ferr);
                                 empty.setVisibility(View.VISIBLE);

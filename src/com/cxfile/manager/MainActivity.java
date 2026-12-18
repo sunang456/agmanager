@@ -8,6 +8,7 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.graphics.Bitmap;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.content.pm.PackageManager;
@@ -31,6 +32,7 @@ import android.view.WindowManager;
 import android.widget.AdapterView;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.os.SystemClock;
@@ -4175,22 +4177,162 @@ public class MainActivity extends Activity implements Pane.Host {
                             results.addView(subNote("没有找到匹配项"));
                             return;
                         }
-                        results.addView(subNote("找到 " + found.size() + " 项（最多显示 300 项），点击结果跳转"));
+                        results.addView(subNote("找到 " + found.size() + " 项（最多 300 项）· 点击直接打开，长按定位到所在目录"));
                         for (int i = 0; i < found.size(); i++) {
-                            final FileItem f = found.get(i);
-                            String label = (f.isDir ? "📁 " : "📄 ") + f.name + "  ·  " + parentOf(f);
-                            addDrawerItemAngular(results, label, false, new View.OnClickListener() {
-                                @Override
-                                public void onClick(View v) {
-                                    hideAllPanels();
-                                    gotoParentOf(f);
-                                }
-                            });
+                            results.addView(buildSearchResultRow(found.get(i)));
                         }
                     }
                 });
             }
         });
+    }
+
+    /** 搜索结果一行：直角缩略图 / emoji + 文件名 + 类型与所在目录；点开文件、长按定位 */
+    private View buildSearchResultRow(final FileItem f) {
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(Ui.dp(this, 8), Ui.dp(this, 7), Ui.dp(this, 8), Ui.dp(this, 7));
+
+        FrameLayout thumbBox = new FrameLayout(this);
+        int bs = Ui.dp(this, 46);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(bs, bs);
+        tlp.rightMargin = Ui.dp(this, 10);
+        ImageView iv = new ImageView(this);
+        iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        thumbBox.addView(iv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        TextView emoji = new TextView(this);
+        emoji.setTextSize(21f);
+        emoji.setGravity(Gravity.CENTER);
+        emoji.setText(f.emoji());
+        thumbBox.addView(emoji, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        row.addView(thumbBox, tlp);
+
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        TextView name = new TextView(this);
+        name.setText(prettyName(f.name));
+        name.setTextSize(13f);
+        name.setTextColor(Ui.COLOR_TEXT);
+        name.setMaxLines(2);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        TextView sub = new TextView(this);
+        sub.setText(searchResultSub(f));
+        sub.setTextSize(10.5f);
+        sub.setTextColor(Ui.COLOR_SUB);
+        sub.setSingleLine(true);
+        sub.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        col.addView(name);
+        col.addView(sub);
+        row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (!f.isDir && f.hasThumbnail()) loadSearchRowThumb(f, iv, emoji);
+
+        row.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                searchOpenResult(f);
+            }
+        });
+        row.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override
+            public boolean onLongClick(View v) {
+                searchLocateResult(f);
+                return true;
+            }
+        });
+        wrap.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        View divider = new View(this);
+        divider.setBackgroundColor(Ui.COLOR_DIVIDER);
+        wrap.addView(divider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                Math.max(1, Math.round(getResources().getDisplayMetrics().density * 0.5f))));
+        return wrap;
+    }
+
+    private void loadSearchRowThumb(final FileItem f, final ImageView iv, final TextView emoji) {
+        final String key = ThumbLoader.keyOf(f);
+        Bitmap cached = ThumbLoader.cached(f);
+        if (cached != null) {
+            iv.setTag(key);
+            iv.setImageBitmap(cached);
+            iv.setVisibility(View.VISIBLE);
+            emoji.setVisibility(View.GONE);
+            return;
+        }
+        iv.setTag(key);
+        iv.setImageDrawable(null);
+        iv.setVisibility(View.INVISIBLE);
+        emoji.setVisibility(View.VISIBLE);
+        ThumbLoader.request(f, new ThumbLoader.Callback() {
+            @Override
+            public void onThumb(String k, Bitmap bmp) {
+                if (bmp != null && k != null && k.equals(iv.getTag())) {
+                    iv.setImageBitmap(bmp);
+                    iv.setVisibility(View.VISIBLE);
+                    emoji.setVisibility(View.GONE);
+                }
+            }
+        });
+    }
+
+    private String searchResultSub(FileItem f) {
+        String kind;
+        if (f.isDir) kind = "文件夹";
+        else if (f.kind == FileItem.KIND_IMAGE) kind = "图片";
+        else if (f.kind == FileItem.KIND_VIDEO) kind = "视频";
+        else if (f.kind == FileItem.KIND_AUDIO) kind = "音频";
+        else if (f.kind == FileItem.KIND_ARCHIVE) kind = "压缩包";
+        else if (f.kind == FileItem.KIND_APK) kind = "安装包";
+        else if (f.kind == FileItem.KIND_TEXT) kind = "文本";
+        else kind = "文件";
+        if (!f.isDir && f.size > 0) kind = kind + " · " + Ui.fmtSize(f.size);
+        return kind + "  ·  " + prettyName(parentOf(f));
+    }
+
+    /** 搜索结果点击：文件夹进目录，图片进查看器，视频 / 音频直接播放，文档交给内置查看器或系统应用 */
+    private void searchOpenResult(FileItem f) {
+        if (active == null || f == null) return;
+        if (f.isDir) {
+            hideAllPanels();
+            if (f.netProto > 0) {
+                active.setLocation(Location.netShare(f.netProto, f.serverId, f.share, f.path));
+            } else if (f.isSmb) {
+                active.setLocation(Location.smbShare(f.serverId, f.share, f.path));
+            } else {
+                active.setLocation(Location.local(f.path));
+            }
+            return;
+        }
+        hideAllPanels();
+        openItem(active, f);
+    }
+
+    /** 搜索结果长按：跳到文件所在目录、滚到它并高亮选中 */
+    private void searchLocateResult(FileItem f) {
+        if (active == null || f == null) return;
+        hideAllPanels();
+        String parent = parentOf(f);
+        if (f.netProto > 0) {
+            active.revealInLocation(Location.netShare(f.netProto, f.serverId, f.share, parent), f);
+        } else if (f.isSmb) {
+            active.revealInLocation(Location.smbShare(f.serverId, f.share, parent), f);
+        } else {
+            active.revealInLocation(Location.local(parent), f);
+        }
+    }
+
+    /** 网络文件名 / 路径里可能残留 %E4%B8%AD 这类转义，显示前解码，避免搜索结果看成乱码 */
+    private static String prettyName(String s) {
+        if (s == null || s.isEmpty() || s.indexOf('%') < 0) return s == null ? "" : s;
+        try {
+            return java.net.URLDecoder.decode(s, "UTF-8");
+        } catch (Throwable t) {
+            return s;
+        }
     }
 
     private void searchLocal(File dir, String lower, List<FileItem> out, int depth) {

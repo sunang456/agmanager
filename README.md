@@ -4,7 +4,7 @@
   <img src="assets/icon.png" alt="AG管理器应用图标" width="240" height="240">
 </p>
 
-> **v1.9.16** · 包名 `com.cxfile.manager` · minSdk 26 / targetSdk 34
+> **v1.9.17** · 包名 `com.cxfile.manager` · minSdk 26 / targetSdk 34
 >
 > 一款纯 Java、无 AndroidX 依赖的安卓文件管理器：默认九宫格开屏，支持单列表 / 双列表 / 九宫格，内置压缩包预览与解压、SMB / FTP / FTPS / WebDAV、Shizuku 受限目录访问、回收站、批量改名与属性查看。
 
@@ -22,6 +22,7 @@
   - **回收站**：左上角「☰ → 回收站」，本地文件删除先移入 `.AG回收站`；可恢复、单个永久删除、永久清空、设置保留天数（1–3650 天），启动和操作时自动清理过期项，永久删除需二次确认。
   - 资源库：按图像、音频、视频、文档和最近文件分类浏览；右上角「应用缓存：关 / 开」开关默认隐藏 Android/data、Android/media、应用商店与 cache 目录中的缓存图片 / 视频，避免应用商城缓存图标混入图库（默认关闭，记忆设置，切换后自动重新扫描）。
   - 书签、开屏路径、路径跳转、搜索、排序、显示隐藏文件、显示文件大小与缩略图开关。
+  - 搜索结果为带缩略图的列表行（图片 / 视频取真实封面，其余显示类型图标），并标出类型、大小与所在目录；点击直接打开文件（图片进查看器、视频 / 音频进播放器、文档走内置查看器、文件夹进目录），长按跳到文件所在目录并自动选中高亮定位。
 - **压缩包预览与解压**
   - 支持 zip / jar / 7z / tar / tar.gz / tgz / gz / rar（含 **RAR5**）预览、按勾选解压和整包解压，包内图片、文本可直接预览，压缩包内容在窗格内展示。
   - 解压引擎：**7-Zip 格式由 Apache Commons Compress + XZ for Java 处理**；zip/tar/gzip 由 Commons Compress 处理；**RAR/RAR5 由 junrar 8.1.2 处理**；压缩使用 zip。
@@ -53,7 +54,7 @@
 ```bash
 chmod +x build.sh
 ./build.sh
-# 产物：build/agmanager-v1.9.16.apk
+# 产物：build/agmanager-v1.9.17.apk
 ```
 
 构建流程：`aapt2 compile/link → javac → D8 (tools/r8-9.6.3.jar) → zip 打包 dex + LibVLC so → zipalign → apksigner`。
@@ -70,7 +71,7 @@ chmod +x build.sh
 
 ## 下载
 
-- GitHub Releases 提供打包好的 APK：[AGManager-v1.9.16.apk](https://github.com/sunang456/agmanager/releases/download/v1.9.16/AGManager-v1.9.16.apk)（[Release 页面](https://github.com/sunang456/agmanager/releases/tag/v1.9.16)）。
+- GitHub Releases 提供打包好的 APK：[AGManager-v1.9.17.apk](https://github.com/sunang456/agmanager/releases/download/v1.9.17/AGManager-v1.9.17.apk)（[Release 页面](https://github.com/sunang456/agmanager/releases/tag/v1.9.17)）。
 - 仓库只保存源码与离线依赖，不包含正式签名私钥。
 
 ## 第三方组件
@@ -95,6 +96,13 @@ chmod +x build.sh
 本项目的源码、界面设计、文案与文档由 AI 辅助生成，并经人工提出需求、测试与迭代。AI 生成内容可能包含漏洞、错误或与最新 Android 版本不兼容之处；在设备上执行删除、批量改名、解压覆盖等操作前，请先做好数据备份。本项目按「现状」提供，不附带任何明示或暗示的担保。
 
 ## 历史更新记录
+
+## v1.9.17（2026-12-18）
+- 搜索结果重做：从单行文字（emoji + 文件名 + 父目录）改成带缩略图的直角列表行，图片与视频显示真实封面帧，其它类型显示类型图标；每行下方标出类型、文件大小与所在目录，长路径改为中间省略。
+- 点击搜索结果直接打开文件：图片进图片查看器、视频 / 音频进内置播放器、文本 / PDF / HTML 走内置查看器、APK 拉起安装流程、文件夹直接进入；不再只是跳到父目录。
+- 长按搜索结果跳到文件所在目录，自动滚动到该条目并选中高亮（顶栏卡片同步显示「已选 · 文件名」）；文件已被移动或删除时给出提示。
+- 网络路径与文件名中残留的 `%E4%B8%AD` 形式百分号转义在显示前解码，避免搜索结果里出现看不懂的乱码名字。
+- 新增 `Pane.revealInLocation(location, item)`：目录加载完成后按 key 定位条目、选中并滚动到位，配合 `loadToken` 避免过期回调误定位。
 
 ## v1.9.16（2026-12-18）
 - 「属性」弹窗改为自绘直角面板（1dp 描边 + 方形关闭按钮 + 遮罩），深浅色自适应；内容过高时自动限高可滚动，返回键优先关闭面板。

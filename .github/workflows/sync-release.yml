@@ -1,4 +1,5 @@
 name: sync-release
+# retry 2
 on:
   push:
     paths:
@@ -8,20 +9,22 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 14
     steps:
       - uses: actions/checkout@v4
         with:
           ref: main
           fetch-depth: 0
       - name: Sync files and publish release
-        timeout-minutes: 8
+        timeout-minutes: 10
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           mkdir -p /tmp/dl
-          dl() { curl -fsSL --connect-timeout 15 --max-time 300 --retry 2 --retry-delay 2 --speed-limit 2000 --speed-time 30 "$1" -o "$2"; }
+          dl() { curl -fsSL --connect-timeout 20 --max-time 240 --retry 3 --retry-delay 3 --retry-all-errors --speed-limit 1000 --speed-time 45 "$1" -o "$2"; }
+          dl "https://aka.doubaocdn.com/s/5WOnLKeb8C" /tmp/AGManager-v1.9.27.apk
+          echo "779028172dfb74da035710ae4f4ab7439d3f8376f64cedecdef18600da90712f  /tmp/AGManager-v1.9.27.apk" | sha256sum -c -
           dl "https://aka.doubaocdn.com/s/2MK0EmVV4B" /tmp/dl/Ui.java
           echo "5a62232635d84cdf8a0dc700b77e631edae0ef671c6cc1c770fb2f3ee88b3dde  /tmp/dl/Ui.java" | sha256sum -c -
           dl "https://aka.doubaocdn.com/s/6UUwq5vTVz" /tmp/dl/AndroidManifest.xml
@@ -30,8 +33,6 @@ jobs:
           echo "c04bbf92c278472edc2e97dfc797f643c3ff6d17a9cd56f5077fd6343b2b936b  /tmp/dl/build.sh" | sha256sum -c -
           dl "https://aka.doubaocdn.com/s/myQTH6WscE" /tmp/dl/README.md
           echo "55fdbdd08d8d08a513d06128f6d75b0bad6f48467b54c2b7cc1cb046c6da0085  /tmp/dl/README.md" | sha256sum -c -
-          dl "https://aka.doubaocdn.com/s/5WOnLKeb8C" /tmp/AGManager-v1.9.27.apk
-          echo "779028172dfb74da035710ae4f4ab7439d3f8376f64cedecdef18600da90712f  /tmp/AGManager-v1.9.27.apk" | sha256sum -c -
           cp /tmp/dl/Ui.java src/com/cxfile/manager/Ui.java
           cp /tmp/dl/AndroidManifest.xml AndroidManifest.xml
           cp /tmp/dl/build.sh build.sh

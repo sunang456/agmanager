@@ -13,21 +13,78 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Probe
+        with:
+          fetch-depth: 0
+      - name: Download and verify
         run: |
-          set -u
-          {
-            echo "date: $(date -u)"
-            echo "--- headers"
-            curl -sS -D - -o /dev/null --connect-timeout 10 --max-time 20 https://aka.doubaocdn.com/s/QxVB5D8pO1 | head -20 || true
-            echo "--- follow small"
-            curl -4 -sSL --connect-timeout 10 --max-time 30 -o /tmp/p1 -w "http=%{http_code} size=%{size_download} time=%{time_total} ip=%{remote_ip} url=%{url_effective}\n" https://aka.doubaocdn.com/s/QxVB5D8pO1 || echo "failed rc=$?"
-            echo "--- follow apk 10MB range"
-            curl -4 -sSL --connect-timeout 10 --max-time 90 -r 0-10485759 -o /tmp/p3 -w "http=%{http_code} size=%{size_download} time=%{time_total} speed=%{speed_download} ip=%{remote_ip}\n" https://aka.doubaocdn.com/s/CkyCz545TA || echo "failed rc=$?"
-            ls -l /tmp/p3 2>/dev/null || true
-          } > ci_probe.txt 2>&1
+          set -euo pipefail
+          mkdir -p /tmp/agm
+          dl() {
+            url="$1"; out="$2"; ok=0
+            for i in $(seq 1 40); do
+              if curl -4 -fsSL -C - --connect-timeout 15 --speed-limit 500 --speed-time 40 --max-time 240 -o "$out" "$url"; then ok=1; break; fi
+              echo "retry $i $out size=$(stat -c%s "$out" 2>/dev/null || echo 0)"
+              sleep 2
+            done
+            if [ "$ok" != "1" ]; then echo "FAILED $out"; return 1; fi
+          }
+          dl "https://aka.doubaocdn.com/s/t3Tu2EazBK" /tmp/agm/AppIconLoader.java
+          dl "https://aka.doubaocdn.com/s/0PV1yaIp12" /tmp/agm/RootShell.java
+          dl "https://aka.doubaocdn.com/s/PBVUaHspYa" /tmp/agm/ShizukuShell.java
+          dl "https://aka.doubaocdn.com/s/indpBRvEtB" /tmp/agm/LibraryBrowser.java
+          dl "https://aka.doubaocdn.com/s/vukZhVhv65" /tmp/agm/MainActivity.java
+          dl "https://aka.doubaocdn.com/s/QxVB5D8pO1" /tmp/agm/AndroidManifest.xml
+          dl "https://aka.doubaocdn.com/s/OgLIxkzTsy" /tmp/agm/build.sh
+          dl "https://aka.doubaocdn.com/s/NSy8N2sMhU" /tmp/agm/README.md
+          dl "https://aka.doubaocdn.com/s/CkyCz545TA" /tmp/agm/AGManager-v1.9.22.apk
+          echo "786b920fa80860bc6fa562d740ce80f00df3d968c3aa64f2654af9b017fe8f0e  /tmp/agm/AppIconLoader.java" | sha256sum -c -
+          echo "83af45cecce0a44830bed3fc650d1961da95dd1fdaf7de9de9df9ed2e0d51dbd  /tmp/agm/RootShell.java" | sha256sum -c -
+          echo "46c2006297262dbaf076c23323cb52e4ca648a5115bc2b7b9d3c352221929b81  /tmp/agm/ShizukuShell.java" | sha256sum -c -
+          echo "22cd66206ba8b4c8532412e2070f32d6f415644a8b4958c108fb24875f52220b  /tmp/agm/LibraryBrowser.java" | sha256sum -c -
+          echo "0d3f342f5605b5511c531b13d291d00cd7dbf90550c513e7bf374d7f76790eec  /tmp/agm/MainActivity.java" | sha256sum -c -
+          echo "0aabeab1ab13c1c01c20dbdad3e00ba4cf70c72b5d207c3a5061e0da91f1f6d5  /tmp/agm/AndroidManifest.xml" | sha256sum -c -
+          echo "f7f414a70708c18391da37bf6cd3d2497960efd6abaaa4c71288dcef78108834  /tmp/agm/build.sh" | sha256sum -c -
+          echo "f373f9be5841f67506fd235594eb076bdf0cc5d9f22ce7c193ea85f917a89175  /tmp/agm/README.md" | sha256sum -c -
+          echo "a691c7bbbcbbb754feba052cbe6125338dcd0e911b37b0e7fef05f93b7bdd304  /tmp/agm/AGManager-v1.9.22.apk" | sha256sum -c -
+          cp /tmp/agm/AppIconLoader.java src/com/cxfile/manager/AppIconLoader.java
+          cp /tmp/agm/RootShell.java src/com/cxfile/manager/RootShell.java
+          cp /tmp/agm/ShizukuShell.java src/com/cxfile/manager/ShizukuShell.java
+          cp /tmp/agm/LibraryBrowser.java src/com/cxfile/manager/LibraryBrowser.java
+          cp /tmp/agm/MainActivity.java src/com/cxfile/manager/MainActivity.java
+          cp /tmp/agm/AndroidManifest.xml AndroidManifest.xml
+          cp /tmp/agm/build.sh build.sh
+          chmod +x build.sh
+          cp /tmp/agm/README.md README.md
+      - name: Commit, tag and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
           git config user.name "sunang456"
           git config user.email "sunang456@users.noreply.github.com"
-          git add ci_probe.txt
-          git commit -m "ci: probe result 2" || true
-          git push origin HEAD:main || true
+          git rm -q .github/workflows/sync-release.yml || true
+          git rm -q ci_probe.txt || true
+          git add -A
+          git commit -m "release: AG管理器 v1.9.22（关于页版本号、检查更新与项目地址；资源库勾选/属性/定位；应用目录图标与报错中文化）"
+          git tag -f v1.9.22
+          git push origin HEAD:main
+          git push -f origin v1.9.22
+          cat > /tmp/notes.md <<'EOF'
+          ## AG管理器 v1.9.22
+
+          ### 关于与检查更新
+          - 右上角「更多选项 → 关于 / 使用说明」显示当前版本号卡片：当前版本 v1.9.22、versionCode 66、包名与 The Unlicense 协议；「更多选项」入口也直接标注版本号。
+          - 新增「检查更新（查询 GitHub 最新 Release）」：按版本号逐段比较；发现新版本时显示版本号、发布时间、APK 大小与「可更新：立即下载 vX（APK）」按钮（应用内下载，完成后可直接安装），并提供发布页入口；没有新版本提示已是最新；网络失败给出中文原因。
+          - 新增「项目原地址（GitHub）」区块：显示 https://github.com/sunang456/agmanager，点击用浏览器打开，长按复制地址。
+
+          ### 资源库（v1.9.21）
+          - 资源库分类结果页支持长按条目进入勾选：绿色高亮 + ✓ 直角勾选框，底部出现「已选 N 项 ｜ 属性 ｜ 所在位置 ｜ 全选 ｜ 取消」操作栏。
+          - 单选可看直角属性面板（含图像编码 / 分辨率、视频封装 / 视频编码 / 音频编码 / 码率 / 时长等）；点「所在位置」退出资源库并跳到文件所在目录滚动高亮；返回键先清勾选，切视图保留勾选。
+
+          ### 受限目录（v1.9.20）
+          - 修复 Android/data、Android/obb 应用目录内部文件也显示应用图标的问题：只在应用目录本身这一层显示包图标，内部子目录与文件按自身类型显示图标 / 缩略图。
+          - 进入 /config 等受限目录的 Shell 报错改为中文友好提示（Shizuku 仅 ADB shell 权限需授权 Root、SELinux 限制、无权限 / 不存在 / I/O 错误等），并去掉 sh: <stdin>[N]: 原始前缀。
+
+          **完整 APK**：AGManager-v1.9.22.apk（约 70.3 MB，minSdk 26 / targetSdk 34）。
+          EOF
+          gh release create v1.9.22 /tmp/agm/AGManager-v1.9.22.apk --title "AG管理器 v1.9.22" --notes-file /tmp/notes.md

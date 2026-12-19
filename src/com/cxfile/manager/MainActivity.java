@@ -7941,7 +7941,7 @@ public class MainActivity extends Activity implements Pane.Host {
         Ui.addSectionTitle(parent, text, this);
     }
 
-    /** 点击右上角放大镜：居中直角弹窗，包含 AI 智能查询、关键词、类型多选、自定义后缀/排除、大小、时间等过滤 */
+    /** 点击右上角放大镜：简洁居中直角弹窗（关键词 + 类型单选 + 递归/隐藏文件） */
     private void openSearchModal() {
         final Pane pane = active;
         if (pane == null || pane.loc == null) return;
@@ -7965,7 +7965,6 @@ public class MainActivity extends Activity implements Pane.Host {
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(0, 0, 0, Ui.dp(this, 4));
 
-        // 顶端绿色细条：直角硬朗风格点缀
         View topStripe = new View(this);
         topStripe.setBackgroundColor(Ui.COLOR_PRIMARY);
         LinearLayout.LayoutParams tslp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 3));
@@ -7980,65 +7979,11 @@ public class MainActivity extends Activity implements Pane.Host {
         scope.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         body.addView(scope);
 
-        // ---------- AI 智能查询 ----------
-        addSearchEdgeLabel(body, "AI 智能查询（本地离线解析，不联网）");
-        form.ai = makeSearchEdit("用一句话描述：近7天的图片 / 大于100M的视频 / 名字带备份的压缩包", prev != null ? prev.aiText : "", InputType.TYPE_CLASS_TEXT);
-        body.addView(form.ai, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        LinearLayout aiWrap = new LinearLayout(this);
-        aiWrap.setOrientation(LinearLayout.VERTICAL);
-        final String[][] aiExamples = {
-                {"近7天的图片", "大于100M的视频"},
-                {"名字带备份的压缩包", "今年的文档"}
-        };
-        for (final String[] pair : aiExamples) {
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            rlp.topMargin = Ui.dp(this, 4);
-            for (int i = 0; i < pair.length; i++) {
-                final String ex = pair[i];
-                TextView chip = makeSearchChip(ex, new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        form.ai.setText(ex);
-                        applyAiToForm(form, ex);
-                    }
-                });
-                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-                clp.setMargins(Ui.dp(this, 2), 0, Ui.dp(this, 2), 0);
-                row.addView(chip, clp);
-            }
-            aiWrap.addView(row, rlp);
-        }
-        body.addView(aiWrap, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        final TextView aiBtn = makeSearchBtn("AI 解析并填入下面的过滤条件", false, new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                applyAiToForm(form, form.ai.getText() == null ? "" : form.ai.getText().toString());
-            }
-        });
-        aiBtn.setTextColor(Ui.COLOR_PRIMARY);
-        LinearLayout.LayoutParams ablp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        ablp.topMargin = Ui.dp(this, 6);
-        body.addView(aiBtn, ablp);
-
-        form.aiHint = new TextView(this);
-        form.aiHint.setText("AI 解析后会填入关键词、类型、大小、时间等条件，仍可手动修改；不联网、不上传任何内容。");
-        form.aiHint.setTextSize(10.5f);
-        form.aiHint.setTextColor(Ui.COLOR_SUB);
-        form.aiHint.setPadding(Ui.dp(this, 1), Ui.dp(this, 5), Ui.dp(this, 1), Ui.dp(this, 2));
-        body.addView(form.aiHint);
-        searchAiHintView = form.aiHint;
-
-        // ---------- 关键词 ----------
-        addSearchEdgeLabel(body, "关键词（文件名包含，可留空，仅按过滤条件搜索）");
+        addSearchEdgeLabel(body, "搜索关键词（文件名包含，可留空按类型搜索）");
         form.kw = makeSearchEdit("输入文件名关键词", prev != null ? prev.keyword : lastSearchQuery, InputType.TYPE_CLASS_TEXT);
         body.addView(form.kw, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // ---------- 类型多选 ----------
-        addSearchEdgeLabel(body, "类型过滤（可多选；都不选则等同「全部」）");
+        addSearchEdgeLabel(body, "文件类型（单选）");
         final String[] typeLabels = {"全部", "图片", "视频", "音频", "文档", "压缩包", "安装包", "文件夹"};
         final int[] typeBits = {0, TYPE_IMAGE, TYPE_VIDEO, TYPE_AUDIO, TYPE_DOC, TYPE_ARCHIVE, TYPE_APK, TYPE_FOLDER};
         form.typeChips = new TextView[typeLabels.length];
@@ -8046,9 +7991,7 @@ public class MainActivity extends Activity implements Pane.Host {
             @Override
             public void run() {
                 for (int i = 0; i < form.typeChips.length; i++) {
-                    boolean sel;
-                    if (i == 0) sel = form.typeMask == TYPE_ALL;
-                    else sel = form.typeMask != TYPE_ALL && (form.typeMask & typeBits[i]) != 0;
+                    boolean sel = (i == 0) ? form.typeMask == TYPE_ALL : form.typeMask == typeBits[i];
                     styleSearchChip(form.typeChips[i], sel);
                 }
             }
@@ -8066,13 +8009,7 @@ public class MainActivity extends Activity implements Pane.Host {
             TextView chip = makeSearchChip(typeLabels[i], new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    if (idx == 0) {
-                        form.typeMask = TYPE_ALL;
-                    } else {
-                        int cur = form.typeMask == TYPE_ALL ? 0 : form.typeMask;
-                        cur ^= typeBits[idx];
-                        form.typeMask = (cur == 0) ? TYPE_ALL : cur;
-                    }
+                    form.typeMask = idx == 0 ? TYPE_ALL : typeBits[idx];
                     form.refreshTypes.run();
                 }
             });
@@ -8081,19 +8018,48 @@ public class MainActivity extends Activity implements Pane.Host {
             typeRow.addView(chip, clp);
             form.typeChips[i] = chip;
         }
+        boolean prevValid = form.typeMask == TYPE_ALL;
+        for (int b : typeBits) if (b != 0 && form.typeMask == b) prevValid = true;
+        if (!prevValid) form.typeMask = TYPE_ALL;
         form.refreshTypes.run();
 
-        // ---------- 自定义过滤 ----------
-        addSearchEdgeLabel(body, "自定义后缀（填了以后只搜这些后缀，如 psd,ai,log；留空不限）");
-        form.exts = makeSearchEdit("例如：psd,ai,log（逗号分隔）", prev != null ? prev.customExts : "", InputType.TYPE_CLASS_TEXT);
-        body.addView(form.exts, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout opts = new LinearLayout(this);
+        opts.setOrientation(LinearLayout.HORIZONTAL);
+        opts.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        olp.topMargin = Ui.dp(this, 10);
+        form.recursive = new CheckBox(this);
+        form.recursive.setText("递归搜索子文件夹");
+        form.recursive.setTextSize(11.5f);
+        form.recursive.setTextColor(Ui.COLOR_TEXT);
+        form.recursive.setChecked(prev == null || prev.recursive);
+        try { form.recursive.setButtonTintList(ColorStateList.valueOf(Ui.COLOR_PRIMARY)); } catch (Throwable ignored) {}
+        opts.addView(form.recursive, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        form.hidden = new CheckBox(this);
+        form.hidden.setText("包含隐藏文件");
+        form.hidden.setTextSize(11.5f);
+        form.hidden.setTextColor(Ui.COLOR_TEXT);
+        form.hidden.setChecked(prev != null ? prev.includeHidden : Ui.showHiddenFiles);
+        try { form.hidden.setButtonTintList(ColorStateList.valueOf(Ui.COLOR_PRIMARY)); } catch (Throwable ignored) {}
+        opts.addView(form.hidden, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        body.addView(opts, olp);
 
-        addSearchEdgeLabel(body, "排除关键词或后缀（逗号分隔，如 cache,tmp,.log；含这些的文件夹会跳过）");
+        // 高级搜索（默认收起，点击底部按钮展开：后缀 / 排除 / 大小 / 时间）
+        final LinearLayout advBox = new LinearLayout(this);
+        advBox.setOrientation(LinearLayout.VERTICAL);
+        advBox.setVisibility(View.GONE);
+        LinearLayout.LayoutParams advLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        advLp.topMargin = Ui.dp(this, 6);
+
+        advBox.addView(makeSearchLabel("自定义后缀（逗号分隔，如 psd,ai,log；填了以后只搜这些后缀）"));
+        form.exts = makeSearchEdit("例如：psd,ai,log（留空不限）", prev != null ? prev.customExts : "", InputType.TYPE_CLASS_TEXT);
+        advBox.addView(form.exts, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        advBox.addView(makeSearchLabel("排除关键词或后缀（逗号分隔，如 cache,tmp,.log）"));
         form.exclude = makeSearchEdit("例如：cache,tmp,.log", prev != null ? prev.exclude : "", InputType.TYPE_CLASS_TEXT);
-        body.addView(form.exclude, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        advBox.addView(form.exclude, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // ---------- 大小 ----------
-        addSearchEdgeLabel(body, "文件大小（MB，可只填一个；留空不限）");
+        advBox.addView(makeSearchLabel("文件大小（MB，可只填一个；留空不限）"));
         LinearLayout sizeRow = new LinearLayout(this);
         sizeRow.setOrientation(LinearLayout.HORIZONTAL);
         form.minMb = makeSearchEdit("最小 MB", prev != null && prev.minSize >= 0 ? trimNum(prev.minSize / 1048576.0) : "", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
@@ -8104,7 +8070,7 @@ public class MainActivity extends Activity implements Pane.Host {
         LinearLayout.LayoutParams sr = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         sr.leftMargin = Ui.dp(this, 4);
         sizeRow.addView(form.maxMb, sr);
-        body.addView(sizeRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        advBox.addView(sizeRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         LinearLayout sizeQuick = new LinearLayout(this);
         sizeQuick.setOrientation(LinearLayout.HORIZONTAL);
         final String[][] sizePresets = {{"不限", "", ""}, {"小于 10M", "", "10"}, {"10–100M", "10", "100"}, {"大于 100M", "100", ""}};
@@ -8120,10 +8086,9 @@ public class MainActivity extends Activity implements Pane.Host {
             clp.setMargins(Ui.dp(this, 2), Ui.dp(this, 4), Ui.dp(this, 2), 0);
             sizeQuick.addView(chip, clp);
         }
-        body.addView(sizeQuick, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        advBox.addView(sizeQuick, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // ---------- 时间 ----------
-        addSearchEdgeLabel(body, "修改时间范围（起止日期，格式 yyyy-MM-dd；留空不限）");
+        advBox.addView(makeSearchLabel("修改时间范围（格式 yyyy-MM-dd；留空不限）"));
         LinearLayout dateRow = new LinearLayout(this);
         dateRow.setOrientation(LinearLayout.HORIZONTAL);
         form.dateFrom = makeSearchEdit("起始，如 2025-01-01", prev != null && prev.minTime > 0 ? Ui.fmtDate(prev.minTime) : "", InputType.TYPE_CLASS_DATETIME | InputType.TYPE_DATETIME_VARIATION_DATE);
@@ -8134,7 +8099,7 @@ public class MainActivity extends Activity implements Pane.Host {
         LinearLayout.LayoutParams dr = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         dr.leftMargin = Ui.dp(this, 4);
         dateRow.addView(form.dateTo, dr);
-        body.addView(dateRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        advBox.addView(dateRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         LinearLayout dateQuick = new LinearLayout(this);
         dateQuick.setOrientation(LinearLayout.HORIZONTAL);
         final String[] datePresets = {"不限", "今天", "近7天", "近30天", "今年"};
@@ -8165,31 +8130,29 @@ public class MainActivity extends Activity implements Pane.Host {
             clp.setMargins(Ui.dp(this, 1), Ui.dp(this, 4), Ui.dp(this, 1), 0);
             dateQuick.addView(chip, clp);
         }
-        body.addView(dateQuick, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        advBox.addView(dateQuick, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // ---------- 其他开关 ----------
-        LinearLayout opts = new LinearLayout(this);
-        opts.setOrientation(LinearLayout.HORIZONTAL);
-        opts.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        olp.topMargin = Ui.dp(this, 8);
-        form.recursive = new CheckBox(this);
-        form.recursive.setText("递归搜索子文件夹");
-        form.recursive.setTextSize(11.5f);
-        form.recursive.setTextColor(Ui.COLOR_TEXT);
-        form.recursive.setChecked(prev == null || prev.recursive);
-        try { form.recursive.setButtonTintList(ColorStateList.valueOf(Ui.COLOR_PRIMARY)); } catch (Throwable ignored) {}
-        opts.addView(form.recursive, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        form.hidden = new CheckBox(this);
-        form.hidden.setText("包含隐藏文件");
-        form.hidden.setTextSize(11.5f);
-        form.hidden.setTextColor(Ui.COLOR_TEXT);
-        form.hidden.setChecked(prev != null ? prev.includeHidden : Ui.showHiddenFiles);
-        try { form.hidden.setButtonTintList(ColorStateList.valueOf(Ui.COLOR_PRIMARY)); } catch (Throwable ignored) {}
-        opts.addView(form.hidden, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        body.addView(opts, olp);
+        final String advClosedText = "高级搜索（大小 / 后缀 / 排除 / 时间）";
+        final TextView advToggle = makeSearchBtn(advClosedText, false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                boolean show = advBox.getVisibility() != View.VISIBLE;
+                advBox.setVisibility(show ? View.VISIBLE : View.GONE);
+                ((TextView) v).setText(show ? "收起高级搜索" : advClosedText);
+            }
+        });
+        LinearLayout.LayoutParams advToggleLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        advToggleLp.topMargin = Ui.dp(this, 8);
+        body.addView(advToggle, advToggleLp);
+        body.addView(advBox, advLp);
+        boolean prevAdv = prev != null && ((prev.customExts != null && !prev.customExts.trim().isEmpty())
+                || (prev.exclude != null && !prev.exclude.trim().isEmpty())
+                || prev.minSize >= 0 || prev.maxSize >= 0 || prev.minTime > 0 || prev.maxTime > 0);
+        if (prevAdv) {
+            advBox.setVisibility(View.VISIBLE);
+            advToggle.setText("收起高级搜索");
+        }
 
-        // ---------- 底部按钮：重置 / 确定搜索 ----------
         LinearLayout btnRow = new LinearLayout(this);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams brlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -8197,19 +8160,19 @@ public class MainActivity extends Activity implements Pane.Host {
         TextView resetBtn = makeSearchBtn("重置", false, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                form.ai.setText("");
                 form.kw.setText("");
-                form.exts.setText("");
-                form.exclude.setText("");
-                form.minMb.setText("");
-                form.maxMb.setText("");
-                form.dateFrom.setText("");
-                form.dateTo.setText("");
-                form.recursive.setChecked(true);
-                form.hidden.setChecked(Ui.showHiddenFiles);
                 form.typeMask = TYPE_ALL;
                 form.refreshTypes.run();
-                form.aiHint.setText("已重置。可输入关键词或直接设置过滤条件，也可用上面的 AI 一句话查询。");
+                form.recursive.setChecked(true);
+                form.hidden.setChecked(Ui.showHiddenFiles);
+                if (form.exts != null) form.exts.setText("");
+                if (form.exclude != null) form.exclude.setText("");
+                if (form.minMb != null) form.minMb.setText("");
+                if (form.maxMb != null) form.maxMb.setText("");
+                if (form.dateFrom != null) form.dateFrom.setText("");
+                if (form.dateTo != null) form.dateTo.setText("");
+                advBox.setVisibility(View.GONE);
+                advToggle.setText(advClosedText);
             }
         });
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -8231,7 +8194,7 @@ public class MainActivity extends Activity implements Pane.Host {
         btnRow.addView(okBtn, olp2);
         body.addView(btnRow, brlp);
 
-        searchModalOverlay = Ui.angularDialog(this, "搜索", body, 0.94f, new Runnable() {
+        searchModalOverlay = Ui.angularDialog(this, "搜索", body, 0.92f, new Runnable() {
             @Override
             public void run() {
                 closeSearchModal();
@@ -8255,12 +8218,11 @@ public class MainActivity extends Activity implements Pane.Host {
         SearchSpec spec = new SearchSpec();
         spec.rootLoc = copyLocation(root);
         spec.keyword = form.kw.getText() == null ? "" : form.kw.getText().toString().trim();
-        spec.aiText = form.ai.getText() == null ? "" : form.ai.getText().toString().trim();
-        spec.typeMask = form.typeMask;
-        spec.customExts = form.exts.getText() == null ? "" : form.exts.getText().toString().trim();
-        spec.exclude = form.exclude.getText() == null ? "" : form.exclude.getText().toString().trim();
+        spec.typeMask = form.typeMask == 0 ? TYPE_ALL : form.typeMask;
         spec.recursive = form.recursive.isChecked();
         spec.includeHidden = form.hidden.isChecked();
+        spec.customExts = form.exts.getText() == null ? "" : form.exts.getText().toString().trim();
+        spec.exclude = form.exclude.getText() == null ? "" : form.exclude.getText().toString().trim();
         String s;
         s = form.minMb.getText() == null ? "" : form.minMb.getText().toString().trim();
         if (!s.isEmpty()) {
@@ -8317,7 +8279,7 @@ public class MainActivity extends Activity implements Pane.Host {
                 || spec.minSize >= 0 || spec.maxSize >= 0
                 || spec.minTime > 0 || spec.maxTime > 0;
         if (!hasFilter) {
-            Ui.toast(this, "请输入关键词，或设置至少一个过滤条件（类型/后缀/大小/时间等）");
+            Ui.toast(this, "请输入关键词、选择文件类型，或展开高级搜索设置条件");
             return null;
         }
         return spec;

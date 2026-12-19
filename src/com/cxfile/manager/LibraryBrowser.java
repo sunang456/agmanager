@@ -77,7 +77,7 @@ public class LibraryBrowser {
 
     private boolean scanning = false;
     private boolean scanned = false;
-    private int scanToken = 0;
+    private volatile int scanToken = 0;
     private int currentCat = -1;
     private int totalScanned = 0;
 
@@ -660,6 +660,11 @@ public class LibraryBrowser {
         scanning = true;
         scanned = false;
         totalScanned = 0;
+        // 开始新一轮扫描先清空旧结果，避免切换「应用缓存」后仍看到上一轮缓存图片
+        for (int i = 0; i < CAT_COUNT; i++) {
+            if (cats[i] != null) cats[i].clear();
+            if (countViews[i] != null) countViews[i].setText(scanning ? "扫描中…" : "0 个文件");
+        }
         updateHomeInfo();
         if (currentCat >= 0) bindCategory(false);
         final List<File> roots = collectStorageRoots();
@@ -698,8 +703,13 @@ public class LibraryBrowser {
                             String abs = f.getAbsolutePath();
                             if ("lost+found".equalsIgnoreCase(fn)) continue;
                             boolean cachePath = isAppCachePath(abs);
-                            if (!showHidden && fn.startsWith(".") && !(includeAppCache && cachePath)) continue;
-                            if (!includeAppCache && cachePath) continue;
+                            boolean hiddenName = fn.startsWith(".");
+                            if (!includeAppCache) {
+                                // 应用缓存关闭：所有隐藏文件/目录（.thumbnails、.cache、各应用点开头目录）都不进入资源库
+                                if (hiddenName || cachePath) continue;
+                            } else if (!showHidden && hiddenName && !cachePath) {
+                                continue;
+                            }
                             boolean isDir;
                             try {
                                 isDir = f.isDirectory();
@@ -708,7 +718,6 @@ public class LibraryBrowser {
                             }
                             if (isDir) {
                                 stack.push(f);
-                                if (found[0] > 200000) break;
                                 continue;
                             }
                             if (!seenFiles.add(abs)) continue;
@@ -737,7 +746,9 @@ public class LibraryBrowser {
                                 });
                             }
                         }
+                        if (found[0] > 200000) break;
                     }
+                    if (found[0] > 200000) break;
                 }
                 if (token != scanToken) return;
                 sortByTimeDesc(imgs);
@@ -770,19 +781,26 @@ public class LibraryBrowser {
         });
     }
 
-    /** 判断路径是否属于应用缓存 / 应用商店缓存（Android/data、Android/media、cache、appstore 等） */
+    /** 判断路径是否属于应用缓存 / 应用数据（Android 目录、隐藏缓存目录、缩略图、应用商店缓存等） */
     private static boolean isAppCachePath(String abs) {
         if (abs == null) return false;
         String p = abs.replace('\\', '/').toLowerCase(Locale.ROOT);
-        if (p.contains("/android/data") || p.contains("/android/obb") || p.contains("/android/media")) return true;
+        // 整个 Android 目录都为应用数据/应用缓存（Android/data、Android/obb、Android/media 等）
+        if (p.contains("/android/") || p.endsWith("/android")) return true;
         String[] segs = p.split("/");
         for (String seg : segs) {
             if (seg.isEmpty()) continue;
-            if (seg.contains("cache") || seg.equals(".thumbnails") || seg.equals("thumbnails")
-                    || seg.contains("appstore") || seg.contains("appmarket") || seg.contains("app_store")
+            if (seg.contains("cache") || seg.contains("thumb") || seg.contains("appstore")
+                    || seg.contains("appmarket") || seg.contains("app_store")
                     || seg.contains("应用商店") || seg.contains("应用商城") || seg.contains("软件商店")
                     || seg.contains("icon_cache") || seg.contains("image_cache")
-                    || seg.equals("glide") || seg.equals("okhttp")) {
+                    || seg.equals("tmp") || seg.equals("temp") || seg.equals("temporary")
+                    || seg.equals("glide") || seg.equals("okhttp") || seg.equals("picasso")
+                    || seg.equals("imageloader") || seg.equals("image_loader") || seg.equals("lottie")
+                    || seg.equals("webview") || seg.equals("code_cache") || seg.equals("no_backup")
+                    || seg.equals("databases") || seg.equals("shared_prefs")
+                    || seg.equals("crash") || seg.equals("crashlog") || seg.equals("logs")
+                    || seg.equals("debug") || seg.equals("traces") || seg.equals("anr")) {
                 return true;
             }
         }

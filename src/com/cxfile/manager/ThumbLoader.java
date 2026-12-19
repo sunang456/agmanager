@@ -42,6 +42,16 @@ public class ThumbLoader {
     private static final Object LOCK = new Object();
     private static final HashMap<String, List<Callback>> PENDING = new HashMap<>();
     private static boolean inited = false;
+    private static LinkedBlockingDeque<Runnable> queue;
+    private static final int MAX_QUEUE = 320;
+    private static final int MAX_FAILED = 2048;
+    private static final java.util.LinkedHashSet<String> FAILED = new java.util.LinkedHashSet<>();
+    private static final class ThumbTask implements Runnable {
+        final String key;
+        final Runnable work;
+        ThumbTask(String key, Runnable work) { this.key = key; this.work = work; }
+        @Override public void run() { work.run(); }
+    }
 
     public static synchronized void init(Context c) {
         if (inited) return;
@@ -55,8 +65,9 @@ public class ThumbLoader {
                 return Math.max(1, value.getByteCount() / 1024);
             }
         };
-        // 4 个常驻工作线程 + LIFO 队列：最新的请求（通常是当前可见的列表项）最先执行
-        final LinkedBlockingDeque<Runnable> queue = new LinkedBlockingDeque<>();
+        // 4 个常驻工作线程 + 有界 LIFO 队列：最新的请求（通常是当前可见的列表项）最先执行
+        final LinkedBlockingDeque<Runnable> q = new LinkedBlockingDeque<>();
+        queue = q;
         for (int i = 0; i < 4; i++) {
             Thread t = new Thread(new Runnable() {
                 @Override
@@ -64,7 +75,7 @@ public class ThumbLoader {
                     while (true) {
                         Runnable r;
                         try {
-                            r = queue.takeFirst();
+                            r = q.takeFirst();
                         } catch (InterruptedException e) {
                             return;
                         }
@@ -81,7 +92,7 @@ public class ThumbLoader {
         pool = new java.util.concurrent.Executor() {
             @Override
             public void execute(Runnable command) {
-                queue.offerFirst(command);
+                if (q != null) q.offerFirst(command);
             }
         };
         Thread clean = new Thread(new Runnable() {
@@ -92,6 +103,20 @@ public class ThumbLoader {
         }, "thumb-clean");
         clean.setDaemon(true);
         clean.start();
+    }
+
+    /** 有界入队：队列满时丢弃最旧的缩略图任务并释放它的回调，防止滚动几千张图片时队列无限膨胀卡死/OOM */
+    private static void enqueueTask(String key, Runnable work) {
+        if (queue == null || pool == null) return;
+        synchronized (LOCK) {
+            while (queue.size() >= MAX_QUEUE) {
+                Runnable old = queue.pollLast();
+                if (old instanceof ThumbTask) {
+                    PENDING.remove(((ThumbTask) old).key);
+                }
+            }
+        }
+        pool.execute(new ThumbTask(key, work));
     }
 
     public static String keyOf(FileItem it) {
@@ -120,6 +145,7 @@ public class ThumbLoader {
         }
         boolean enqueue = false;
         synchronized (LOCK) {
+            if (FAILED.contains(key)) return;
             List<Callback> list = PENDING.get(key);
             if (list == null) {
                 list = new ArrayList<>();
@@ -129,7 +155,7 @@ public class ThumbLoader {
             list.add(cb);
         }
         if (!enqueue) return;
-        pool.execute(new Runnable() {
+        enqueueTask(key, new Runnable() {
             @Override
             public void run() {
                 Bitmap bmp = null;
@@ -139,7 +165,11 @@ public class ThumbLoader {
                     android.util.Log.w("ThumbLoader", "produce archive failed: " + key, t);
                 }
                 final Bitmap result = bmp;
-                if (bmp != null) mem.put(key, bmp);
+                if (bmp != null) {
+                    mem.put(key, bmp);
+                } else {
+                    markFailed(key);
+                }
                 final List<Callback> list;
                 synchronized (LOCK) {
                     list = PENDING.remove(key);
@@ -170,6 +200,7 @@ public class ThumbLoader {
         }
         boolean enqueue = false;
         synchronized (LOCK) {
+            if (FAILED.contains(key)) return;
             List<Callback> list = PENDING.get(key);
             if (list == null) {
                 list = new ArrayList<>();
@@ -179,7 +210,7 @@ public class ThumbLoader {
             list.add(cb);
         }
         if (!enqueue) return;
-        pool.execute(new Runnable() {
+        enqueueTask(key, new Runnable() {
             @Override
             public void run() {
                 Bitmap bmp = null;
@@ -189,7 +220,11 @@ public class ThumbLoader {
                     android.util.Log.w("ThumbLoader", "produce failed: " + key, t);
                 }
                 final Bitmap result = bmp;
-                if (bmp != null) mem.put(key, bmp);
+                if (bmp != null) {
+                    mem.put(key, bmp);
+                } else {
+                    markFailed(key);
+                }
                 final List<Callback> list;
                 synchronized (LOCK) {
                     list = PENDING.remove(key);
@@ -204,6 +239,13 @@ public class ThumbLoader {
                 });
             }
         });
+    }
+
+    private static void markFailed(String key) {
+        synchronized (LOCK) {
+            if (FAILED.size() >= MAX_FAILED) FAILED.clear();
+            FAILED.add(key);
+        }
     }
 
     private static Bitmap produce(FileItem it, String key) throws Exception {

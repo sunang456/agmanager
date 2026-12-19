@@ -1,0 +1,70 @@
+name: sync-release
+
+on:
+  push:
+    paths:
+      - '.github/workflows/sync-release.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Download and verify
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/agm
+          dl() {
+            url="$1"; out="$2"; ok=0
+            for i in $(seq 1 40); do
+              if curl -4 -fsSL -C - --connect-timeout 15 --speed-limit 500 --speed-time 40 --max-time 240 -o "$out" "$url"; then ok=1; break; fi
+              echo "retry $i $out size=$(stat -c%s "$out" 2>/dev/null || echo 0)"
+              sleep 2
+            done
+            if [ "$ok" != "1" ]; then echo "FAILED $out"; return 1; fi
+          }
+          dl "https://aka.doubaocdn.com/s/aOKUAPVImi" /tmp/agm/MainActivity.java
+          dl "https://aka.doubaocdn.com/s/84wPnApnU5" /tmp/agm/AndroidManifest.xml
+          dl "https://aka.doubaocdn.com/s/Xd4H27eTH0" /tmp/agm/build.sh
+          dl "https://aka.doubaocdn.com/s/5iS193Ow1J" /tmp/agm/README.md
+          dl "https://aka.doubaocdn.com/s/sHgGhRgWnK" /tmp/agm/AGManager-v1.9.24.apk
+          echo "8eec12d0f9d03b66bf3fdeb30b9ee18a6d9be32af135eea4f60861ae0ea41468  /tmp/agm/MainActivity.java" | sha256sum -c -
+          echo "0c78f678c38681f2019e15305b2666092042a0c0e2859fdcbf380ebe298c3af4  /tmp/agm/AndroidManifest.xml" | sha256sum -c -
+          echo "1eda9c6d78a8f90ba51f9aa4c08461b554675fe144df360204391f20221669b5  /tmp/agm/build.sh" | sha256sum -c -
+          echo "cecda4cf51d260f4f0dca0524d6cee278e442d6983c97b0b1c4d12db1adb5a1d  /tmp/agm/README.md" | sha256sum -c -
+          echo "57ba73a83687b948d633ced5061b0058045feff6a5f6364cb2ba0dd858d6cd47  /tmp/agm/AGManager-v1.9.24.apk" | sha256sum -c -
+          cp /tmp/agm/MainActivity.java src/com/cxfile/manager/MainActivity.java
+          cp /tmp/agm/AndroidManifest.xml AndroidManifest.xml
+          cp /tmp/agm/build.sh build.sh
+          chmod +x build.sh
+          cp /tmp/agm/README.md README.md
+      - name: Commit, tag and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config user.name "sunang456"
+          git config user.email "sunang456@users.noreply.github.com"
+          git rm -q .github/workflows/sync-release.yml || true
+          git add -A
+          git commit -m "release: AG管理器 v1.9.24（精简搜索弹窗 + 底部可展开高级搜索）"
+          git tag -f v1.9.24
+          git push origin HEAD:main
+          git push -f origin v1.9.24
+          cat > /tmp/notes.md <<'EOF'
+          ## AG管理器 v1.9.24
+
+          ### 搜索弹窗精简 + 高级搜索
+          - 搜索弹窗默认只保留：关键词搜索框、文件类型单选（全部 / 图片 / 视频 / 音频 / 文档 / 压缩包 / 安装包 / 文件夹）、最下方「递归搜索子文件夹」与「包含隐藏文件」两个勾选项，以及「重置 / 确定搜索」。
+          - 弹窗底部新增「高级搜索（大小 / 后缀 / 排除 / 时间）」按钮，默认收起；点击后在下方展开：自定义后缀、排除关键词或后缀、文件大小最小 / 最大 MB（附不限 / 小于10M / 10–100M / 大于100M 快捷项）、修改时间起止日期（附不限 / 今天 / 近7天 / 近30天 / 今年快捷项），再次点击收起。
+          - 若上次搜索使用了高级条件，再次打开搜索弹窗会自动展开高级搜索面板并回填条件；「重置」会清空全部高级条件并收起面板。
+          - 搜索结果仍直接显示在当前窗格（九宫格 / 单列表 / 双列表一致），顶部统计卡、缩略图、点击打开、左右切换、播放列表、长按勾选、属性与所在位置高亮保持不变。
+
+          **完整 APK**：AGManager-v1.9.24.apk（minSdk 26 / targetSdk 34）。
+          EOF
+          gh release create v1.9.24 /tmp/agm/AGManager-v1.9.24.apk --title "AG管理器 v1.9.24" --notes-file /tmp/notes.md

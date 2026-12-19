@@ -1,22 +1,26 @@
-date: Sat Dec 19 03:57:07 UTC 2026
---- dns
-98.96.213.145   STREAM aka.doubaocdn.com.230b2a2545cfa773.queniuck.com
-98.96.213.145   DGRAM  
-98.96.213.145   RAW    
-98.96.242.53    STREAM 
-98.96.242.53    DGRAM  
-98.96.242.53    RAW    
-2404:2280:180:0:3::d STREAM 
-2404:2280:180:0:3::d DGRAM  
-2404:2280:180:0:3::d RAW    
-2404:2280:180:0:3::c STREAM 
-2404:2280:180:0:3::c DGRAM  
-2404:2280:180:0:3::c RAW    
---- curl default small
-http=302 size=2 time=0.418174 ip=98.96.242.53
---- curl -4 small
-http=302 size=2 time=0.406301 ip=98.96.242.53
---- curl -4 fake/range apk
-http=302 size=2 time=0.343583 ip=98.96.213.145
---- curl github raw
-http=200 size=60828
+date: Sat Dec 19 03:58:05 UTC 2026
+--- headers
+HTTP/2 302 
+server: volc-dcdn
+content-type: application/json
+content-length: 2
+location: https://p26-flow-sign.byteimg.com/tos-cn-i-ik7evvg4ik/rc/pc/super_tool/a30f032341f44b30add8d17e55b5e5bf.xml?lk3s=8e244e95&rcl=202612191146123B1D7A53EB42EB4A32F4&rrcfp=cb23d0ed&x-expires=1798256979&x-signature=3T0DElJatR8Ob%2B0ZDDqjbxT2HgY%3D
+date: Sat, 19 Dec 2026 03:58:06 GMT
+cache-control: public, max-age=604800
+x-tt-logid: 202612191158069221E95E7B7F24D79E37
+server-timing: inner; dur=18, cdn-cache;desc=MISS, origin;dur=294, edge;dur=0, tt_agw; dur=5
+strict-transport-security: max-age=31536000; includeSubDomains
+x-tt-trace-host: 01539c7a692ea649f586d88c98e6725bc7dd650234ec8edc86b82dd03f7263fc7e91380dee04568db8688a18caf3d76d9b9e78bf496466daed142f08d6ccfda2ab1032c6667c3e9fe7123582f32c7f889e27e8c8b8548645685bfa6131741298db
+x-tt-trace-tag: id=5
+x-tt-trace-id: 00-2612191158069221E95E7B7F24D79E37-7FB11C7E701BC34E-00
+x-tt-timestamp: 1797652686.201
+via: n098-096-213-027.oversea-US-MIO2.Creative
+x-request-ip: 128.85.191.100
+x-dsa-trace-id: 1797652686a67e41c197d5916ad3c4a72dce2bc829
+x-dsa-origin-status: 302
+
+--- follow small
+http=200 size=6231 time=2.181664 ip=39.137.227.120 url=https://p26-flow-sign.byteimg.com/tos-cn-i-ik7evvg4ik/rc/pc/super_tool/a30f032341f44b30add8d17e55b5e5bf.xml?lk3s=8e244e95&rcl=202612191146123B1D7A53EB42EB4A32F4&rrcfp=cb23d0ed&x-expires=1798256979&x-signature=3T0DElJatR8Ob%2B0ZDDqjbxT2HgY%3D
+--- follow apk 10MB range
+http=206 size=10485760 time=22.687245 speed=462187 ip=163.181.60.201
+-rw-r--r-- 1 runner runner 10485760 Dec 19 03:58 /tmp/p3

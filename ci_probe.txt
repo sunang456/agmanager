@@ -1,0 +1,22 @@
+date: Sat Dec 19 03:57:07 UTC 2026
+--- dns
+98.96.213.145   STREAM aka.doubaocdn.com.230b2a2545cfa773.queniuck.com
+98.96.213.145   DGRAM  
+98.96.213.145   RAW    
+98.96.242.53    STREAM 
+98.96.242.53    DGRAM  
+98.96.242.53    RAW    
+2404:2280:180:0:3::d STREAM 
+2404:2280:180:0:3::d DGRAM  
+2404:2280:180:0:3::d RAW    
+2404:2280:180:0:3::c STREAM 
+2404:2280:180:0:3::c DGRAM  
+2404:2280:180:0:3::c RAW    
+--- curl default small
+http=302 size=2 time=0.418174 ip=98.96.242.53
+--- curl -4 small
+http=302 size=2 time=0.406301 ip=98.96.242.53
+--- curl -4 fake/range apk
+http=302 size=2 time=0.343583 ip=98.96.213.145
+--- curl github raw
+http=200 size=60828

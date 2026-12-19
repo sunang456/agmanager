@@ -18,19 +18,16 @@ jobs:
           set -u
           {
             echo "date: $(date -u)"
-            echo "--- dns"
-            getent ahosts aka.doubaocdn.com || true
-            echo "--- curl default small"
-            curl -sS --connect-timeout 10 --max-time 30 -o /tmp/p1 -w "http=%{http_code} size=%{size_download} time=%{time_total} ip=%{remote_ip}\n" https://aka.doubaocdn.com/s/QxVB5D8pO1 || echo "curl default failed rc=$?"
-            echo "--- curl -4 small"
-            curl -4 -sS --connect-timeout 10 --max-time 30 -o /tmp/p2 -w "http=%{http_code} size=%{size_download} time=%{time_total} ip=%{remote_ip}\n" https://aka.doubaocdn.com/s/QxVB5D8pO1 || echo "curl4 failed rc=$?"
-            echo "--- curl -4 fake/range apk"
-            curl -4 -sS --connect-timeout 10 --max-time 30 -r 0-1048575 -o /tmp/p3 -w "http=%{http_code} size=%{size_download} time=%{time_total} ip=%{remote_ip}\n" https://aka.doubaocdn.com/s/CkyCz545TA || echo "curl4 apk failed rc=$?"
-            echo "--- curl github raw"
-            curl -sS --connect-timeout 10 --max-time 20 -o /tmp/p4 -w "http=%{http_code} size=%{size_download}\n" https://raw.githubusercontent.com/sunang456/agmanager/main/README.md || echo "raw failed rc=$?"
+            echo "--- headers"
+            curl -sS -D - -o /dev/null --connect-timeout 10 --max-time 20 https://aka.doubaocdn.com/s/QxVB5D8pO1 | head -20 || true
+            echo "--- follow small"
+            curl -4 -sSL --connect-timeout 10 --max-time 30 -o /tmp/p1 -w "http=%{http_code} size=%{size_download} time=%{time_total} ip=%{remote_ip} url=%{url_effective}\n" https://aka.doubaocdn.com/s/QxVB5D8pO1 || echo "failed rc=$?"
+            echo "--- follow apk 10MB range"
+            curl -4 -sSL --connect-timeout 10 --max-time 90 -r 0-10485759 -o /tmp/p3 -w "http=%{http_code} size=%{size_download} time=%{time_total} speed=%{speed_download} ip=%{remote_ip}\n" https://aka.doubaocdn.com/s/CkyCz545TA || echo "failed rc=$?"
+            ls -l /tmp/p3 2>/dev/null || true
           } > ci_probe.txt 2>&1
           git config user.name "sunang456"
           git config user.email "sunang456@users.noreply.github.com"
           git add ci_probe.txt
-          git commit -m "ci: probe result" || true
+          git commit -m "ci: probe result 2" || true
           git push origin HEAD:main || true

@@ -22,13 +22,17 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.text.Editable;
 import android.text.InputType;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
 import android.text.TextWatcher;
 import android.text.TextUtils;
+import android.text.style.StyleSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.AdapterView;
 import android.widget.CheckBox;
 import android.widget.EditText;
@@ -3411,15 +3415,210 @@ public class MainActivity extends Activity implements Pane.Host {
         content.addView(repoUrl, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         addDrawerSection(content, "使用说明");
-        TextView tv = new TextView(this);
-        tv.setText(aboutMessage());
-        tv.setTextSize(12f);
-        tv.setTextColor(Ui.COLOR_TEXT);
-        tv.setLineSpacing(Ui.dp(this, 3), 1f);
-        tv.setPadding(Ui.dp(this, 6), Ui.dp(this, 6), Ui.dp(this, 6), Ui.dp(this, 16));
-        tv.setTextIsSelectable(true);
-        content.addView(tv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        TextView usageBtn = makeAboutButton("使用说明（按主题分栏阅读）  ›", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openUsageDialog();
+            }
+        });
+        LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ulp.topMargin = Ui.dp(this, 4);
+        content.addView(usageBtn, ulp);
+        TextView usageNote = new TextView(this);
+        usageNote.setText("点击按钮打开独立说明页，按 Markdown 风格分栏展示常用操作，不再把整段文字堆在关于页里。");
+        usageNote.setTextSize(10.5f);
+        usageNote.setTextColor(Ui.COLOR_SUB);
+        usageNote.setLineSpacing(Ui.dp(this, 2), 1f);
+        usageNote.setPadding(Ui.dp(this, 6), Ui.dp(this, 5), Ui.dp(this, 6), Ui.dp(this, 14));
+        content.addView(usageNote, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     }
+
+    private FrameLayout usageOverlay = null;
+
+    private void closeUsageDialog() {
+        if (usageOverlay == null) return;
+        try {
+            ViewGroup parent = (ViewGroup) usageOverlay.getParent();
+            if (parent != null) parent.removeView(usageOverlay);
+        } catch (Throwable ignored) {
+        }
+        usageOverlay = null;
+    }
+
+    /** 使用说明：以 Markdown（## 小节 + - 要点）风格渲染成分栏卡片，避免整段文字挤在一起 */
+    private void openUsageDialog() {
+        if (usageOverlay != null) return;
+        if (propsOverlay != null) closeProperties();
+        hideAllPanels();
+
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(0, 0, 0, Ui.dp(this, 4));
+
+        View stripe = new View(this);
+        stripe.setBackgroundColor(Ui.COLOR_PRIMARY);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 3));
+        slp.bottomMargin = Ui.dp(this, 8);
+        body.addView(stripe, slp);
+
+        TextView intro = new TextView(this);
+        intro.setText("AG管理器 使用说明 · v" + appVersionName() + "\n按主题分栏展示，向下滚动阅读；点击下方各自主题卡片查看要点。");
+        intro.setTextSize(11.5f);
+        intro.setTextColor(Ui.COLOR_SUB);
+        intro.setLineSpacing(Ui.dp(this, 3), 1f);
+        intro.setPadding(Ui.dp(this, 2), 0, Ui.dp(this, 2), Ui.dp(this, 8));
+        body.addView(intro, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        String[] lines = USAGE_MARKDOWN.split("\n");
+        String curTitle = null;
+        LinearLayout curCard = null;
+        for (String raw : lines) {
+            if (raw == null) continue;
+            if (raw.startsWith("## ")) {
+                curTitle = raw.substring(3).trim();
+                curCard = new LinearLayout(this);
+                curCard.setOrientation(LinearLayout.VERTICAL);
+                curCard.setBackground(Ui.roundBg(Ui.COLOR_CARD_BG, Ui.COLOR_CARD_BORDER, 0, this));
+                curCard.setPadding(Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10));
+                LinearLayout head = new LinearLayout(this);
+                head.setOrientation(LinearLayout.HORIZONTAL);
+                head.setGravity(Gravity.CENTER_VERTICAL);
+                View bar = new View(this);
+                bar.setBackgroundColor(Ui.COLOR_PRIMARY);
+                head.addView(bar, new LinearLayout.LayoutParams(Ui.dp(this, 4), Ui.dp(this, 16)));
+                TextView title = new TextView(this);
+                title.setText(curTitle);
+                title.setTextSize(13.5f);
+                title.setTypeface(Typeface.DEFAULT_BOLD);
+                title.setTextColor(Ui.COLOR_PRIMARY);
+                title.setPadding(Ui.dp(this, 8), 0, 0, 0);
+                head.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                curCard.addView(head, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                clp.bottomMargin = Ui.dp(this, 8);
+                body.addView(curCard, clp);
+                continue;
+            }
+            if (curCard == null || raw.trim().isEmpty()) continue;
+            int level = 0;
+            String text = raw;
+            if (raw.startsWith("  - ")) {
+                level = 1;
+                text = raw.substring(4);
+            } else if (raw.startsWith("- ")) {
+                text = raw.substring(2);
+            } else {
+                continue;
+            }
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rlp.topMargin = Ui.dp(this, 6);
+            if (level > 0) rlp.leftMargin = Ui.dp(this, 14);
+            TextView dot = new TextView(this);
+            dot.setText(level > 0 ? "–" : "•");
+            dot.setTextSize(level > 0 ? 12f : 13f);
+            dot.setTextColor(level > 0 ? Ui.COLOR_SUB : Ui.COLOR_PRIMARY);
+            dot.setPadding(0, 0, Ui.dp(this, 6), 0);
+            row.addView(dot, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            TextView item = new TextView(this);
+            item.setText(mdInline(text));
+            item.setTextSize(12.3f);
+            item.setTextColor(Ui.COLOR_TEXT);
+            item.setLineSpacing(Ui.dp(this, 3), 1.08f);
+            row.addView(item, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            curCard.addView(row, rlp);
+        }
+
+        final FrameLayout overlay = Ui.angularDialog(this, "使用说明", body, 0.94f, new Runnable() {
+            @Override
+            public void run() {
+                closeUsageDialog();
+            }
+        });
+        usageOverlay = overlay;
+        addContentView(overlay, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    /** 渲染 Markdown 行内 **加粗** 与 `代码` 标记 */
+    private static CharSequence mdInline(String s) {
+        String text = s == null ? "" : s.replace("`", "");
+        SpannableStringBuilder sb = new SpannableStringBuilder();
+        int i = 0;
+        while (i < text.length()) {
+            int a = text.indexOf("**", i);
+            if (a < 0) {
+                sb.append(text.substring(i));
+                break;
+            }
+            sb.append(text.substring(i, a));
+            int b = text.indexOf("**", a + 2);
+            if (b < 0) {
+                sb.append(text.substring(a));
+                break;
+            }
+            int st = sb.length();
+            sb.append(text, a + 2, b);
+            sb.setSpan(new StyleSpan(Typeface.BOLD), st, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            i = b + 2;
+        }
+        return sb;
+    }
+
+    private static final String USAGE_MARKDOWN =
+            "## 一、界面与窗格\n"
+            + "- **双窗格**：竖屏、横屏都固定为左列表 | 右列表；点击哪个窗格，底部操作就作用于哪个窗格。\n"
+            + "- **顶部栏**：左侧 ☰ 打开文件位置与快捷入口；路径文字可点击跳转；右侧是切换窗格、搜索放大镜与更多选项 ⋮。\n"
+            + "- **三种视图**：九宫格（默认开屏）、单列表、双列表；在右上角「更多选项」中切换，也可设置开屏默认视图。\n"
+            + "- **底部栏**：返回、新建、刷新、⋮；勾选文件后变为批量操作（复制、移动、删除、压缩、解压、属性等）。\n"
+            + "- 系统返回键会优先关闭弹窗 / 二级面板 / 搜索结果，再退出当前页面。\n"
+            + "## 二、文件位置、书签与开屏路径\n"
+            + "- 点击左上角 ☰ 打开「文件位置」：内部存储、图片、相机、下载、文档、音乐、视频、应用数据、根目录、网络位置与回收站。\n"
+            + "- 在右上角「更多选项」中可将当前路径 **设为开屏路径** 或 **加入书签**。\n"
+            + "- 「书签文件夹」从右侧滑出二级面板，点击打开书签，也可在面板内删除书签。\n"
+            + "- 点击顶部路径文字打开「跳转路径」面板，可输入绝对路径跳转或复制当前路径。\n"
+            + "## 三、文件管理\n"
+            + "- **新建**：支持新建文件夹与 12 种常用文件模板。\n"
+            + "- **复制 / 移动 / 重命名 / 删除**：勾选后在底部批量操作执行；本地删除会先移入回收站。\n"
+            + "- **回收站**：左上角 ☰ → 回收站，可恢复、永久删除、清空，并可设置保留天数（1–3650 天）。\n"
+            + "- **属性**：勾选单个文件后，右上角 ⋮ → 属性（或资源库底部「属性」），可查看路径、大小、修改 / 创建时间、来源、读写权限与隐藏属性，并解析视频 / 音频编码、图像分辨率、PDF 页数、文本编码等格式详情。\n"
+            + "- **批量改名 / 更改扩展名**：在勾选后的批量菜单中操作，支持查找替换、前后缀、新扩展名与实时预览。\n"
+            + "## 四、搜索\n"
+            + "- 点击右上角放大镜（⋮ 旁）打开居中的直角搜索弹窗。\n"
+            + "- 默认只保留：**关键词** + **文件类型单选**（全部 / 图片 / 视频 / 音频 / 文档 / 压缩包 / 安装包 / 文件夹），以及最下方「递归搜索子文件夹」「包含隐藏文件」两个勾选项。\n"
+            + "- 点击弹窗底部「**高级搜索（大小 / 后缀 / 排除 / 时间）**」按需展开：\n"
+            + "  - 自定义后缀：如 `psd,ai,log`，填了以后只搜这些后缀。\n"
+            + "  - 排除关键词或后缀：如 `cache,tmp,.log`，含这些的文件夹会跳过。\n"
+            + "  - 文件大小：最小 / 最大 MB，可只填一个，附「不限 / 小于10M / 10–100M / 大于100M」快捷项。\n"
+            + "  - 修改时间：起止日期 `yyyy-MM-dd`，附「不限 / 今天 / 近7天 / 近30天 / 今年」快捷项。\n"
+            + "- 搜索结果直接显示在当前窗格（九宫格 / 单列表 / 双列表一致），顶部卡片显示总大小、文件夹数、文件数、总项数、最早 / 最晚创建日期。\n"
+            + "- 结果带缩略图与真实文件名；点击图片放大并左右切换，点击视频播放并把本次搜索结果加入播放列表；长按勾选后可查看属性和「所在位置」高亮。\n"
+            + "## 五、压缩包\n"
+            + "- 支持 zip / jar / 7z / tar / tar.gz / tgz / gz / rar（含 RAR5）预览与解压。\n"
+            + "- 点击压缩包在当前窗格内预览，包内图片、文本可直接打开；支持按勾选解压或整包解压。\n"
+            + "- 7z 使用 Commons Compress + XZ；RAR / RAR5 使用 junrar；SMB 上的 zip 可在线读取并按需解压。\n"
+            + "- 加密压缩包暂不支持输入密码。\n"
+            + "## 六、网络存储与后台下载\n"
+            + "- 网络位置支持 SMB（SMB2 / SMB3）、FTP、FTPS（显式 TLS）、WebDAV（HTTP / HTTPS）。\n"
+            + "- 支持网络目录浏览、搜索、上传、新建、重命名、删除、压缩包在线预览 / 解压。\n"
+            + "- 网络图片 / 视频 / 音频可在线预览播放；文本、PDF、HTML 等文档优先内置预览。\n"
+            + "- 勾选网络文件后 ⋮ → 下载：小文件直接下载，大文件走前台服务后台下载，通知栏实时显示进度并支持取消。\n"
+            + "- 无法预览的文件保存到 `Download/AG管理器`，APK 下载完成后自动拉起系统安装器。\n"
+            + "## 七、资源库与媒体\n"
+            + "- 进入方式：左上角 ☰ → 资源库；按图像、音频、视频、文档、最近文件分类汇总，不显示文件夹。\n"
+            + "- 右上角「应用缓存：关 / 开」控制是否包含 Android/data、应用商城与 cache 目录中的缓存图片 / 视频，默认关闭。\n"
+            + "- 长按资源库条目进入勾选，底部操作栏支持「属性」「所在位置」「全选」「取消」。\n"
+            + "- 点「所在位置」会退出资源库，跳到文件所在目录并自动滚动高亮目标。\n"
+            + "- 图片查看器支持旋转、缩放、适应屏幕、幻灯片、信息面板与左右切换；视频播放器支持系统 MediaPlayer + LibVLC 双引擎、倍速、旋转、缩放与播放列表。\n"
+            + "## 八、权限、Root 与 Shizuku\n"
+            + "- 右上角「更多选项 → 权限设置」统一管理：所有文件访问权限、存储 / 媒体权限、通知权限、后台运行电池优化。\n"
+            + "- 临时 Root：内置 su 会话、Root 终端与受限文件访问。\n"
+            + "- Shizuku：授权后可浏览并访问 Android/data、Android/obb 等受限目录；应用图标只显示在应用目录本身这一层。\n"
+            + "- 进入无权限目录会给出中文原因提示，例如 Shizuku 仅 ADB 权限、SELinux 限制或读取被拒绝。\n"
+            + "## 九、关于与更新\n"
+            + "- 左上角 ☰ → 关于 / 使用说明：显示当前版本号、versionCode、项目原地址与检查更新。\n"
+            + "- 点击「检查更新」查询 GitHub 最新 Release；发现新版本会显示下载按钮，下载完成后可直接安装覆盖。\n"
+            + "- 项目仓库：`github.com/sunang456/agmanager`（The Unlicense 协议，源码公开）。\n";
 
     private String appVersionName() {
         try {
@@ -5955,10 +6154,13 @@ public class MainActivity extends Activity implements Pane.Host {
 
     /** 当前打开的「属性」直角面板覆盖层（同一时刻只允许一个） */
     private View propsOverlay = null;
+    /** 属性面板请求令牌：关闭或重新请求时作废旧的后台解析回调，避免异步结果更改面板高度导致跳动 */
+    private int propsToken = 0;
 
     public void showProperties(final FileItem it) {
         if (it == null) return;
         closeProperties();
+        final int token = ++propsToken;
         List<String[]> rows = new ArrayList<>();
         rows.add(new String[]{"文件名", it.name == null ? "—" : it.name});
         rows.add(new String[]{"路径", propertyPath(it)});
@@ -6017,27 +6219,60 @@ public class MainActivity extends Activity implements Pane.Host {
         String nm = it.name == null ? "" : it.name;
         rows.add(new String[]{"隐藏属性", nm.startsWith(".") ? "是（以 . 开头）" : "否"});
 
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        for (String[] row : rows) Ui.addPropertyRow(box, row[0], row[1], this);
-
-        final LinearLayout detailBox = new LinearLayout(this);
-        detailBox.setOrientation(LinearLayout.VERTICAL);
-        box.addView(detailBox);
-
         final String lowName = it.name == null ? "" : it.name.toLowerCase(Locale.ROOT);
         final boolean wantsDetail = !it.isDir && !it.isServerNode && !it.isShareNode
                 && (it.kind == FileItem.KIND_VIDEO || it.kind == FileItem.KIND_AUDIO
                 || it.kind == FileItem.KIND_IMAGE || it.kind == FileItem.KIND_APK
                 || it.kind == FileItem.KIND_TEXT || lowName.endsWith(".pdf"));
+        final List<String[]> rowsFinal = rows;
+        if (!wantsDetail) {
+            showPropertiesPanel(it, rowsFinal, null);
+            return;
+        }
+        // 先解析完格式/编码信息再一次性居中显示，避免面板显示后高度变化造成「先靠下、再被顶上去」的跳动
+        MediaProbe.probeAsync(this, it, new MediaProbe.Callback() {
+            @Override
+            public void onResult(List<String[]> detail) {
+                if (token != propsToken || isFinishing() || isDestroyed()) return;
+                showPropertiesPanel(it, rowsFinal, detail);
+            }
+        });
+    }
 
-        final TextView hint = new TextView(this);
-        hint.setText("正在解析格式与编码信息…");
-        hint.setTextSize(10.5f);
-        hint.setTextColor(Ui.COLOR_SUB);
-        hint.setPadding(Ui.dp(this, 1), Ui.dp(this, 9), Ui.dp(this, 1), Ui.dp(this, 2));
-        if (wantsDetail) detailBox.addView(hint);
-
+    private void showPropertiesPanel(final FileItem it, List<String[]> rows, List<String[]> detail) {
+        if (it == null) return;
+        try {
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            View focus = getCurrentFocus();
+            if (imm != null && focus != null) {
+                imm.hideSoftInputFromWindow(focus.getWindowToken(), 0);
+                focus.clearFocus();
+            }
+        } catch (Throwable ignored) {
+        }
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        if (rows != null) {
+            for (String[] row : rows) Ui.addPropertyRow(box, row[0], row[1], this);
+        }
+        final String lowName = it.name == null ? "" : it.name.toLowerCase(Locale.ROOT);
+        final boolean wantsDetail = !it.isDir && !it.isServerNode && !it.isShareNode
+                && (it.kind == FileItem.KIND_VIDEO || it.kind == FileItem.KIND_AUDIO
+                || it.kind == FileItem.KIND_IMAGE || it.kind == FileItem.KIND_APK
+                || it.kind == FileItem.KIND_TEXT || lowName.endsWith(".pdf"));
+        if (wantsDetail) {
+            if (detail == null || detail.isEmpty()) {
+                TextView none = new TextView(this);
+                none.setText("没有解析到更多格式信息（部分封装/远端文件系统解码器不支持）");
+                none.setTextSize(10.5f);
+                none.setTextColor(Ui.COLOR_SUB);
+                none.setPadding(Ui.dp(this, 1), Ui.dp(this, 9), Ui.dp(this, 1), Ui.dp(this, 2));
+                box.addView(none);
+            } else {
+                Ui.addSectionTitle(box, detailSectionName(it), this);
+                for (String[] row : detail) Ui.addPropertyRow(box, row[0], row[1], this);
+            }
+        }
         final FrameLayout overlay = Ui.angularDialog(this, "属性", box, 0.92f, new Runnable() {
             @Override
             public void run() {
@@ -6046,26 +6281,6 @@ public class MainActivity extends Activity implements Pane.Host {
         });
         propsOverlay = overlay;
         addContentView(overlay, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        if (!wantsDetail) return;
-        MediaProbe.probeAsync(this, it, new MediaProbe.Callback() {
-            @Override
-            public void onResult(List<String[]> detail) {
-                if (propsOverlay != overlay) return;   // 面板已关闭或换了对象，丢弃结果
-                detailBox.removeAllViews();
-                if (detail == null || detail.isEmpty()) {
-                    TextView none = new TextView(MainActivity.this);
-                    none.setText("没有解析到更多格式信息（部分封装/远端文件系统解码器不支持）");
-                    none.setTextSize(10.5f);
-                    none.setTextColor(Ui.COLOR_SUB);
-                    none.setPadding(Ui.dp(MainActivity.this, 1), Ui.dp(MainActivity.this, 9), Ui.dp(MainActivity.this, 1), Ui.dp(MainActivity.this, 2));
-                    detailBox.addView(none);
-                    return;
-                }
-                Ui.addSectionTitle(detailBox, detailSectionName(it), MainActivity.this);
-                for (String[] row : detail) Ui.addPropertyRow(detailBox, row[0], row[1], MainActivity.this);
-            }
-        });
     }
 
     private String detailSectionName(FileItem it) {
@@ -6079,6 +6294,7 @@ public class MainActivity extends Activity implements Pane.Host {
     }
 
     private void closeProperties() {
+        propsToken++;
         if (propsOverlay == null) return;
         try {
             ViewGroup parent = (ViewGroup) propsOverlay.getParent();

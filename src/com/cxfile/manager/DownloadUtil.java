@@ -97,16 +97,7 @@ public class DownloadUtil {
     public static InputStream openSource(android.content.Context c, String src) throws IOException {
         if (src == null) throw new IOException("下载地址为空");
         if (src.startsWith("http://") || src.startsWith("https://")) {
-            final HttpURLConnection conn = (HttpURLConnection) new URL(src).openConnection();
-            conn.setConnectTimeout(15000);
-            conn.setReadTimeout(60000);
-            conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("Accept-Encoding", "identity");
-            int code = conn.getResponseCode();
-            if (code >= 400) {
-                conn.disconnect();
-                throw new IOException("服务器返回 HTTP " + code);
-            }
+            final HttpURLConnection conn = openHttpConnection(src, 0);
             return new FilterInputStream(conn.getInputStream()) {
                 @Override
                 public void close() throws IOException {
@@ -128,6 +119,51 @@ public class DownloadUtil {
             return new FileInputStream(new File(p));
         }
         return new FileInputStream(new File(src));
+    }
+
+    /** 手动跟随 301/302/303/307/308 重定向并设置浏览器化请求头；GitHub Release 资产会跨域跳转到 release-assets 域名 */
+    private static HttpURLConnection openHttpConnection(String src, int depth) throws IOException {
+        if (depth > 8) throw new IOException("下载地址重定向次数过多");
+        URL u = new URL(src);
+        HttpURLConnection conn = (HttpURLConnection) u.openConnection();
+        conn.setConnectTimeout(15000);
+        conn.setReadTimeout(25000);
+        conn.setInstanceFollowRedirects(false);
+        conn.setRequestMethod("GET");
+        conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) AGManager/" + "1.9.25");
+        conn.setRequestProperty("Accept", "application/octet-stream, */*");
+        conn.setRequestProperty("Accept-Encoding", "identity");
+        conn.setRequestProperty("Connection", "close");
+        int code = conn.getResponseCode();
+        if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+            String loc = conn.getHeaderField("Location");
+            if (loc == null) loc = conn.getHeaderField("location");
+            conn.disconnect();
+            if (loc == null || loc.trim().isEmpty()) throw new IOException("下载服务器返回 " + code + " 但没有给出跳转地址");
+            URL next = new URL(u, loc.trim());
+            String proto = next.getProtocol() == null ? "" : next.getProtocol().toLowerCase(Locale.ROOT);
+            if (!proto.equals("http") && !proto.equals("https")) throw new IOException("不支持的下载跳转协议：" + proto);
+            return openHttpConnection(next.toString(), depth + 1);
+        }
+        if (code >= 400) {
+            conn.disconnect();
+            throw new IOException("服务器返回 HTTP " + code);
+        }
+        return conn;
+    }
+
+    /** 把网络异常转换为更容易看懂的中文说明 */
+    public static String friendlyNetError(Throwable t) {
+        if (t == null) return "未知错误";
+        String m = t.getMessage();
+        if (t instanceof java.net.UnknownHostException) return "无法解析下载服务器地址（请检查网络或 DNS）";
+        if (t instanceof java.net.SocketTimeoutException) return "连接下载服务器超时，请检查网络后重试";
+        if (t instanceof javax.net.ssl.SSLException) return "安全连接失败：" + (m == null ? "TLS 握手异常" : m);
+        if (t instanceof java.net.ConnectException) return "无法连接下载服务器：" + (m == null ? "连接被拒绝" : m);
+        if (t instanceof java.net.NoRouteToHostException) return "网络不可达，请检查网络连接";
+        if (t instanceof java.io.FileNotFoundException) return "下载地址不存在或文件已被移除";
+        if (m != null && !m.isEmpty()) return m;
+        return t.getClass().getSimpleName();
     }
 
     public static String guessNameFromUrl(String src, String fallback) {
@@ -188,11 +224,28 @@ public class DownloadUtil {
                 File out = null;
                 String err = null;
                 try {
+                    final String shownName = safeName(displayName);
+                    ui.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (!act.isFinishing()) {
+                                bar.setIndeterminate(true);
+                                msg.setText("准备下载 " + shownName + "…\n正在连接下载服务器…");
+                            }
+                        }
+                    });
                     File dir = downloadDir(act);
                     out = uniqueFile(dir, displayName);
                     File tmp = new File(dir, out.getName() + ".part");
-                    long total = -1;
                     InputStream raw = openSource(act, src);
+                    ui.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (!act.isFinishing()) {
+                                msg.setText("已连接下载服务器，正在接收 " + shownName + "…");
+                            }
+                        }
+                    });
                     try (InputStream in = raw; OutputStream os = new FileOutputStream(tmp)) {
                         byte[] buf = new byte[64 * 1024];
                         int n;
@@ -202,7 +255,7 @@ public class DownloadUtil {
                             os.write(buf, 0, n);
                             done += n;
                             long now = System.currentTimeMillis();
-                            if (now - lastPost[0] > 100) {
+                            if (lastPost[0] == 0 || now - lastPost[0] > 150) {
                                 lastPost[0] = now;
                                 final long fd = done;
                                 ui.post(new Runnable() {
@@ -210,7 +263,7 @@ public class DownloadUtil {
                                     public void run() {
                                         if (!act.isFinishing()) {
                                             bar.setIndeterminate(false);
-                                            msg.setText("正在下载  " + Ui.fmtSize(fd));
+                                            msg.setText("正在下载 " + shownName + "\n已下载 " + Ui.fmtSize(fd));
                                         }
                                     }
                                 });
@@ -238,7 +291,7 @@ public class DownloadUtil {
                 } catch (Throwable t) {
                     String m = t.getMessage();
                     if (cancelled.get() || "已取消".equals(m)) err = "已取消";
-                    else err = (m == null || m.isEmpty()) ? t.getClass().getSimpleName() : m;
+                    else err = friendlyNetError(t);
                     out = null;
                 }
                 final File fout = out;

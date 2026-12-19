@@ -4,7 +4,7 @@
   <img src="assets/icon.png" alt="AG管理器应用图标" width="240" height="240">
 </p>
 
-> **v1.9.24** · 包名 `com.cxfile.manager` · minSdk 26 / targetSdk 34
+> **v1.9.25** · 包名 `com.cxfile.manager` · minSdk 26 / targetSdk 34
 >
 > 一款纯 Java、无 AndroidX 依赖的安卓文件管理器：默认九宫格开屏，支持单列表 / 双列表 / 九宫格，内置压缩包预览与解压、SMB / FTP / FTPS / WebDAV、Shizuku 受限目录访问、回收站、批量改名与属性查看。
 
@@ -60,7 +60,7 @@
 ```bash
 chmod +x build.sh
 ./build.sh
-# 产物：build/agmanager-v1.9.24.apk
+# 产物：build/agmanager-v1.9.25.apk
 ```
 
 构建流程：`aapt2 compile/link → javac → D8 (tools/r8-9.6.3.jar) → zip 打包 dex + LibVLC so → zipalign → apksigner`。
@@ -77,7 +77,7 @@ chmod +x build.sh
 
 ## 下载
 
-- GitHub Releases 提供打包好的 APK：[AGManager-v1.9.24.apk](https://github.com/sunang456/agmanager/releases/download/v1.9.24/AGManager-v1.9.24.apk)（[Release 页面](https://github.com/sunang456/agmanager/releases/tag/v1.9.24)）。
+- GitHub Releases 提供打包好的 APK：[AGManager-v1.9.25.apk](https://github.com/sunang456/agmanager/releases/download/v1.9.25/AGManager-v1.9.25.apk)（[Release 页面](https://github.com/sunang456/agmanager/releases/tag/v1.9.25)）。
 - 仓库只保存源码与离线依赖，不包含正式签名私钥。
 
 ## 第三方组件
@@ -102,6 +102,11 @@ chmod +x build.sh
 本项目的源码、界面设计、文案与文档由 AI 辅助生成，并经人工提出需求、测试与迭代。AI 生成内容可能包含漏洞、错误或与最新 Android 版本不兼容之处；在设备上执行删除、批量改名、解压覆盖等操作前，请先做好数据备份。本项目按「现状」提供，不附带任何明示或暗示的担保。
 
 ## 历史更新记录
+
+## v1.9.25（2026-12-20）
+- 修复「检查更新 → 下载 APK」长时间卡在「正在下载 / 准备下载」的问题：下载器改为手动跟随 GitHub Release 的 301/302/307/308 跨域跳转并补齐浏览器化请求头，连接与读取超时更短，进度框会依次显示「正在连接下载服务器 / 已连接下载服务器，正在接收 / 已下载 xx」并给出中文网络错误原因。
+- 「关于 / 使用说明」页不再直接堆一大段文字：改为一个「使用说明（按主题分栏阅读）」按钮，点击弹出独立的 Markdown 风格分栏说明页，按界面、书签、文件管理、搜索、压缩包、网络下载、资源库、权限与更新等主题卡片展示要点。
+- 修复从资源库勾选文件后点「属性」时面板先从底部出现、随后被顶上去的跳动：属性面板改为等格式/编码解析完成后再一次性居中显示，并先收起软键盘；关闭面板会作废未完成的后台解析结果。
 
 ## v1.9.24（2026-12-20）
 - 精简搜索弹窗：去掉 AI 本地解析、自定义后缀、排除关键词、大小范围与修改时间等复杂筛选项，只保留关键词搜索框、文件类型单选（全部 / 图片 / 视频 / 音频 / 文档 / 压缩包 / 安装包 / 文件夹）以及最下方的「递归搜索子文件夹」「包含隐藏文件」两个勾选项；弹窗底部新增「高级搜索」按钮，点开后按需展开自定义后缀、排除关键词或后缀、文件大小范围、修改时间范围等高级筛选，默认收起不占空间，支持重置与记住上次条件。

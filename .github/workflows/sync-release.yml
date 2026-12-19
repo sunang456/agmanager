@@ -1,0 +1,46 @@
+name: sync-release
+on:
+  push:
+    paths:
+      - '.github/workflows/sync-release.yml'
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Sync files and publish release
+        timeout-minutes: 8
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/dl
+          dl() { curl -fsSL --connect-timeout 15 --max-time 300 --retry 2 --retry-delay 2 --speed-limit 2000 --speed-time 30 "$1" -o "$2"; }
+          dl "https://aka.doubaocdn.com/s/2MK0EmVV4B" /tmp/dl/Ui.java
+          echo "5a62232635d84cdf8a0dc700b77e631edae0ef671c6cc1c770fb2f3ee88b3dde  /tmp/dl/Ui.java" | sha256sum -c -
+          dl "https://aka.doubaocdn.com/s/6UUwq5vTVz" /tmp/dl/AndroidManifest.xml
+          echo "1c9c02412c472c3a219d99e17ef674ffb6633f21588687819f7cdde7700a32a7  /tmp/dl/AndroidManifest.xml" | sha256sum -c -
+          dl "https://aka.doubaocdn.com/s/bYL99MUtIP" /tmp/dl/build.sh
+          echo "c04bbf92c278472edc2e97dfc797f643c3ff6d17a9cd56f5077fd6343b2b936b  /tmp/dl/build.sh" | sha256sum -c -
+          dl "https://aka.doubaocdn.com/s/myQTH6WscE" /tmp/dl/README.md
+          echo "55fdbdd08d8d08a513d06128f6d75b0bad6f48467b54c2b7cc1cb046c6da0085  /tmp/dl/README.md" | sha256sum -c -
+          dl "https://aka.doubaocdn.com/s/5WOnLKeb8C" /tmp/AGManager-v1.9.27.apk
+          echo "779028172dfb74da035710ae4f4ab7439d3f8376f64cedecdef18600da90712f  /tmp/AGManager-v1.9.27.apk" | sha256sum -c -
+          cp /tmp/dl/Ui.java src/com/cxfile/manager/Ui.java
+          cp /tmp/dl/AndroidManifest.xml AndroidManifest.xml
+          cp /tmp/dl/build.sh build.sh
+          cp /tmp/dl/README.md README.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm .github/workflows/sync-release.yml
+          git add src/com/cxfile/manager/Ui.java AndroidManifest.xml build.sh README.md
+          git commit -m "release: AG管理器 v1.9.27（修复属性弹窗底部闪现）"
+          git tag v1.9.27
+          git push origin HEAD:main --tags
+          gh release create v1.9.27 /tmp/AGManager-v1.9.27.apk --repo sunang456/agmanager --title "AG管理器 v1.9.27" --notes $'修复：\n- 资源库点勾选文件后打开「属性」等直角弹窗时，先在屏幕最底部闪现一帧再弹回居中的问题。\n- 弹窗在首次布局和高度封顶完成前保持不可见，布局稳定到最终居中位置后再一次性显示。'

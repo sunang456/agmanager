@@ -1,0 +1,49 @@
+name: sync-release
+on:
+  push:
+    paths:
+      - '.github/workflows/sync-release.yml'
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Sync files and publish release
+        timeout-minutes: 8
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/dl
+          dl() { curl -fsSL --connect-timeout 15 --max-time 300 --retry 2 --retry-delay 2 --speed-limit 2000 --speed-time 30 "$1" -o "$2"; }
+          dl "https://aka.doubaocdn.com/s/0F5GXKrYEv" /tmp/dl/LibraryBrowser.java
+          echo "e7f19408bd293e34b975fad896bcda15fa597c0c81c5623ad922ba943b839978  /tmp/dl/LibraryBrowser.java" | sha256sum -c -
+          dl "https://aka.doubaocdn.com/s/rwVr2xiQj6" /tmp/dl/ThumbLoader.java
+          echo "065a98096d93784d39c19d80f67f945e0051a603f4470dd40d1faf8d8db9dd6b  /tmp/dl/ThumbLoader.java" | sha256sum -c -
+          dl "https://aka.doubaocdn.com/s/crlVUP4C11" /tmp/dl/AndroidManifest.xml
+          echo "60947540aa0b11b51bf90b93d0b6dacbf09f247d053a83de81e17c2968266a2a  /tmp/dl/AndroidManifest.xml" | sha256sum -c -
+          dl "https://aka.doubaocdn.com/s/M9r3zG1Ok9" /tmp/dl/build.sh
+          echo "5bb6fb73a4c4598d26652e9703729f90209043088bfeb133743ca958a2ff05ea  /tmp/dl/build.sh" | sha256sum -c -
+          dl "https://aka.doubaocdn.com/s/cbOmSuEPxI" /tmp/dl/README.md
+          echo "d32780267d79872d5d00451b27be1ba3fe1f3e7be986a9310d5d9dc76529871b  /tmp/dl/README.md" | sha256sum -c -
+          dl "https://aka.doubaocdn.com/s/vIawkPUFK6" /tmp/AGManager-v1.9.26.apk
+          echo "d56f2ababdc3f2a15f150e18e27ff57e2ff49172d28d69ec84a5bc4e152537b2  /tmp/AGManager-v1.9.26.apk" | sha256sum -c -
+          cp /tmp/dl/LibraryBrowser.java src/com/cxfile/manager/LibraryBrowser.java
+          cp /tmp/dl/ThumbLoader.java src/com/cxfile/manager/ThumbLoader.java
+          cp /tmp/dl/AndroidManifest.xml AndroidManifest.xml
+          cp /tmp/dl/build.sh build.sh
+          cp /tmp/dl/README.md README.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm .github/workflows/sync-release.yml
+          git add src/com/cxfile/manager/LibraryBrowser.java src/com/cxfile/manager/ThumbLoader.java AndroidManifest.xml build.sh README.md
+          git commit -m "release: AG管理器 v1.9.26（资源库应用缓存过滤与滚动缩略图队列修复）"
+          git tag v1.9.26
+          git push origin HEAD:main --tags
+          gh release create v1.9.26 /tmp/AGManager-v1.9.26.apk --repo sunang456/agmanager --title "AG管理器 v1.9.26" --notes $'资源库修复：\n- 关闭「应用缓存」时跳过整个 Android/ 应用数据目录、隐藏目录及缩略图/临时/日志/WebView 等缓存目录，切换开关后先清空上一轮旧结果。\n- 缩略图加载改为有界 LIFO 队列（最多 320 个待处理任务，溢出丢弃最旧任务并释放回调），缓存失败项避免重复解码，修复向下翻动卡顿闪退。\n- 扫描达到文件上限时正确停止。'

@@ -6,27 +6,31 @@ on:
       - '.github/workflows/sync-release.yml'
 
 permissions:
+  actions: write
   contents: write
 
 jobs:
   sync:
     runs-on: ubuntu-latest
+    timeout-minutes: 12
     steps:
+      - name: Cancel previous stuck runs
+        run: |
+          curl -sS -X POST -H "Authorization: Bearer ${{ github.token }}" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/sunang456/agmanager/actions/runs/50513457033/cancel" || true
+          sleep 3
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - name: Download and verify
+        timeout-minutes: 8
         run: |
           set -euo pipefail
           mkdir -p /tmp/agm
           dl() {
-            url="$1"; out="$2"; ok=0
-            for i in $(seq 1 40); do
-              if curl -4 -fsSL -C - --connect-timeout 15 --speed-limit 500 --speed-time 40 --max-time 240 -o "$out" "$url"; then ok=1; break; fi
-              echo "retry $i $out size=$(stat -c%s "$out" 2>/dev/null || echo 0)"
-              sleep 2
-            done
-            if [ "$ok" != "1" ]; then echo "FAILED $out"; return 1; fi
+            url="$1"; out="$2"
+            echo "downloading $out"
+            curl -fsSL --connect-timeout 15 --max-time 300 --retry 2 --retry-delay 2 --speed-limit 2000 --speed-time 30 -o "$out" "$url"
+            echo "downloaded $out size=$(stat -c%s "$out")"
           }
           dl "https://aka.doubaocdn.com/s/aOKUAPVImi" /tmp/agm/MainActivity.java
           dl "https://aka.doubaocdn.com/s/84wPnApnU5" /tmp/agm/AndroidManifest.xml

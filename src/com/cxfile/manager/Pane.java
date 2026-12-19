@@ -62,6 +62,12 @@ public class Pane {
     private final TextView labDirs;
     private final TextView labFiles;
     private final TextView labDate;
+    private LinearLayout searchDateRow;
+    private TextView valDateMin, valDateMax, labDateMin, labDateMax;
+    /** 当前窗格是否正在展示搜索结果（搜索覆盖当前目录列表，返回/刷新/进目录后退出） */
+    public boolean searchMode = false;
+    public boolean searchRunning = false;
+    public MainActivity.SearchSpec activeSearch = null;
     private int bigCardToken = 0;
     private DirStats stats;
     public final TextView empty;
@@ -484,6 +490,16 @@ public class Pane {
         valDate = addStatCell(act, statRow, "创建日期", tmpLab); labDate = tmpLab[0];
         bigCard.addView(statRow, srp);
 
+        // 搜索结果的第二行统计：最早/最晚创建时间（普通目录信息卡隐藏）
+        searchDateRow = new LinearLayout(act);
+        searchDateRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams sdrp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        sdrp.topMargin = Ui.dp(act, 6);
+        valDateMin = addStatCell(act, searchDateRow, "最早创建", tmpLab); labDateMin = tmpLab[0];
+        valDateMax = addStatCell(act, searchDateRow, "最晚创建", tmpLab); labDateMax = tmpLab[0];
+        searchDateRow.setVisibility(View.GONE);
+        bigCard.addView(searchDateRow, sdrp);
+
         LinearLayout.LayoutParams bigLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         bigLp.leftMargin = Ui.dp(act, 3);
         bigLp.rightMargin = Ui.dp(act, 3);
@@ -606,6 +622,13 @@ public class Pane {
         }
         if (adapter.selecting) {
             adapter.toggleSelect(it);
+        } else if (searchMode) {
+            // 搜索结果：文件夹直接进入（同时退出搜索）；文件按结果列表打开（媒体可左右切换/播放列表）
+            if (it.isDir || it.isServerNode || it.isShareNode) {
+                enter(it);
+            } else {
+                act.openItemFromSearch(Pane.this, it);
+            }
         } else if (it.isDir || it.isServerNode || it.isShareNode) {
             enter(it);
         } else {
@@ -633,7 +656,7 @@ public class Pane {
         adapter.setGrid(g);
         list.setVisibility(g ? View.GONE : View.VISIBLE);
         grid.setVisibility(g ? View.VISIBLE : View.GONE);
-        bigCard.setVisibility(g ? View.VISIBLE : View.GONE);
+        bigCard.setVisibility((g || searchMode) ? View.VISIBLE : View.GONE);
         refreshBigCard();
         restoreScroll(key);
     }
@@ -736,6 +759,7 @@ public class Pane {
     private void showSelectionBigCard(final int token) {
         final List<FileItem> sel = adapter.selectedItems();
         if (sel.isEmpty()) return;
+        if (searchDateRow != null) searchDateRow.setVisibility(View.GONE);
         if (sel.size() > 1) {
             bigIcon.setText("☑");
             bigName.setText("已选 " + sel.size() + " 项");
@@ -860,7 +884,7 @@ public class Pane {
                 act.ui.post(new Runnable() {
                     @Override
                     public void run() {
-                        if (token != bigCardToken || !gridMode || act.isFinishing() || act.isDestroyed()) return;
+                        if (token != bigCardToken || (!gridMode && !searchMode) || act.isFinishing() || act.isDestroyed()) return;
                         if (adapter == null || !adapter.selecting || adapter.selected.size() != 1 || !adapter.selected.contains(wantKey)) return;
                         valSize.setText(Ui.fmtSize(fTotal));
                         valDirs.setText(String.valueOf(fDirs));
@@ -874,12 +898,19 @@ public class Pane {
 
     /** 刷新九宫格顶部的「当前文件夹信息卡」；有勾选时改为展示所选文件/文件夹的信息 */
     public void refreshBigCard() {
-        if (!gridMode || bigCard == null) return;
+        if (bigCard == null) return;
+        if (!gridMode && !searchMode) return;
         final int token = ++bigCardToken;
         if (adapter != null && adapter.selecting && !adapter.selected.isEmpty()) {
             showSelectionBigCard(token);
             return;
         }
+        if (searchMode && activeSearch != null) {
+            renderSearchBigCard();
+            return;
+        }
+        if (searchDateRow != null) searchDateRow.setVisibility(View.GONE);
+        resetBigCardTextSize();
         if (archiveFile != null || archiveSmbRel != null) {
             bigIcon.setText("📦");
             setBigLabels("总大小", "文件夹", "文件", "创建日期");
@@ -936,6 +967,153 @@ public class Pane {
         valDirs.setText(String.valueOf(st.dirs));
         valFiles.setText(String.valueOf(st.files));
         valDate.setText(st.created > 0 ? Ui.fmtDate(st.created) : "—");
+    }
+
+    /** 搜索结果顶部信息卡：总大小 / 文件夹数 / 文件数 / 总项数 + 最早、最晚创建时间 */
+    private void resetBigCardTextSize() {
+        if (valSize != null) valSize.setTextSize(12f);
+        if (valDirs != null) valDirs.setTextSize(12f);
+        if (valFiles != null) valFiles.setTextSize(12f);
+        if (valDate != null) valDate.setTextSize(12f);
+        if (valDateMin != null) valDateMin.setTextSize(12f);
+        if (valDateMax != null) valDateMax.setTextSize(12f);
+    }
+
+    private void renderSearchBigCard() {
+        final MainActivity.SearchSpec spec = activeSearch;
+        if (spec == null) return;
+        bigCard.setVisibility(View.VISIBLE);
+        bigIcon.setText("🔎");
+        // 单/双列表窗格较窄：数字与日期字号略收一点，避免四列统计被裁切
+        float vs = gridMode ? 12f : 10f;
+        if (valSize != null) valSize.setTextSize(vs);
+        if (valDirs != null) valDirs.setTextSize(vs);
+        if (valFiles != null) valFiles.setTextSize(vs);
+        if (valDate != null) valDate.setTextSize(vs);
+        if (valDateMin != null) valDateMin.setTextSize(gridMode ? 12f : 11f);
+        if (valDateMax != null) valDateMax.setTextSize(gridMode ? 12f : 11f);
+        setBigLabels("总大小", "文件夹", "文件", "共几项");
+        if (searchDateRow != null) {
+            searchDateRow.setVisibility(View.VISIBLE);
+            if (labDateMin != null) labDateMin.setText("最早创建");
+            if (labDateMax != null) labDateMax.setText("最晚创建");
+        }
+        String kw = spec.keyword == null ? "" : spec.keyword.trim();
+        String head = kw.isEmpty() ? "搜索结果" : "搜索「" + kw + "」";
+        bigPath.setText(spec.shortFilterSummary() + " · 范围：" + (loc == null ? "" : loc.title()));
+        if (searchRunning) {
+            bigName.setText(head + " · 正在搜索…");
+            valSize.setText("…"); valDirs.setText("…"); valFiles.setText("…"); valDate.setText("…");
+            if (valDateMin != null) valDateMin.setText("…");
+            if (valDateMax != null) valDateMax.setText("…");
+            return;
+        }
+        List<FileItem> items = adapter == null ? null : adapter.items;
+        int dirs = 0, files = 0, total = items == null ? 0 : items.size();
+        long sum = 0;
+        long earliest = 0, latest = 0;
+        if (items != null) {
+            for (FileItem it : items) {
+                if (it == null) continue;
+                if (it.isDir || it.isServerNode || it.isShareNode) {
+                    dirs++;
+                } else {
+                    files++;
+                    if (it.size > 0) sum += it.size;
+                }
+                long ct = it.ctime > 0 ? it.ctime : it.mtime;
+                if (ct > 0) {
+                    if (earliest == 0 || ct < earliest) earliest = ct;
+                    if (latest == 0 || ct > latest) latest = ct;
+                }
+            }
+        }
+        bigName.setText(head + " · 共 " + total + " 项");
+        valSize.setText(Ui.fmtSize(sum));
+        valDirs.setText(String.valueOf(dirs));
+        valFiles.setText(String.valueOf(files));
+        valDate.setText(String.valueOf(total));
+        if (valDateMin != null) valDateMin.setText(earliest > 0 ? Ui.fmtDate(earliest) : "—");
+        if (valDateMax != null) valDateMax.setText(latest > 0 ? Ui.fmtDate(latest) : "—");
+    }
+
+    /** 开始搜索：先把当前窗格切到「搜索结果」状态并显示加载占位，实际遍历由 MainActivity 在后台执行 */
+    public void showSearchLoading(MainActivity.SearchSpec spec) {
+        if (spec == null) return;
+        saveScroll();
+        closePreviewOverlay();
+        if (inArchive()) clearArchiveFields();
+        searchMode = true;
+        searchRunning = true;
+        activeSearch = spec;
+        adapter.selected.clear();
+        adapter.selecting = false;
+        adapter.setItems(new ArrayList<FileItem>());
+        header.setText(displayTitle());
+        empty.setText("正在搜索，请稍候…");
+        empty.setVisibility(View.VISIBLE);
+        bigCard.setVisibility(View.VISIBLE);
+        setLoading(true);
+        refreshBigCard();
+        act.onSelectionChanged(this);
+    }
+
+    /** 搜索结束：将结果直接放进当前窗格（九宫格/单列表/双列表一致），并刷新顶部搜索结果卡片 */
+    public void applySearchResults(MainActivity.SearchSpec spec, List<FileItem> found, String err, Runnable onDone) {
+        if (!searchMode || activeSearch != spec) return;
+        searchRunning = false;
+        setLoading(false);
+        List<FileItem> data = found == null ? new ArrayList<FileItem>() : found;
+        if (err == null) {
+            sort(data, sortMode);
+            adapter.setItems(data);
+            if (data.isEmpty()) {
+                empty.setText("没有找到匹配项，可点「搜索」调整关键词或过滤条件");
+                empty.setVisibility(View.VISIBLE);
+            } else {
+                empty.setVisibility(View.GONE);
+            }
+            try { grid.setSelection(0); list.setSelection(0); } catch (Throwable ignored) {}
+        } else {
+            adapter.setItems(new ArrayList<FileItem>());
+            empty.setText("搜索失败：" + err);
+            empty.setVisibility(View.VISIBLE);
+        }
+        header.setText(displayTitle());
+        refreshBigCard();
+        act.onSelectionChanged(this);
+        if (onDone != null) {
+            try { onDone.run(); } catch (Throwable ignored) {}
+        }
+    }
+
+    /** 退出搜索结果，回到搜索前所在目录的普通列表/九宫格 */
+    public boolean exitSearchMode() {
+        if (!searchMode) return false;
+        searchMode = false;
+        searchRunning = false;
+        activeSearch = null;
+        adapter.selected.clear();
+        adapter.selecting = false;
+        if (searchDateRow != null) searchDateRow.setVisibility(View.GONE);
+        bigCard.setVisibility(gridMode ? View.VISIBLE : View.GONE);
+        setLoading(false);
+        if (loc != null) {
+            header.setText(displayTitle());
+            load();
+        }
+        act.onSelectionChanged(this);
+        return true;
+    }
+
+    /** 顶部路径栏显示：搜索结果状态下显示「搜索：…」，否则显示当前目录 */
+    public String displayTitle() {
+        if (searchMode && activeSearch != null) {
+            String k = activeSearch.keyword == null ? "" : activeSearch.keyword.trim();
+            String t = k.isEmpty() ? "搜索结果" : ("搜索：" + k);
+            return t + " · " + (loc == null ? "" : loc.title());
+        }
+        return loc == null ? "" : loc.title();
     }
 
     public void setActive(boolean a) {
@@ -1030,6 +1208,14 @@ public class Pane {
         }
         if (l.type == Location.SMB_SHARE) l.path = Location.norm(l.path);
         saveScroll();
+        if (searchMode) {
+            searchMode = false;
+            searchRunning = false;
+            activeSearch = null;
+            searchDateRow.setVisibility(View.GONE);
+            bigCard.setVisibility(gridMode ? View.VISIBLE : View.GONE);
+            setLoading(false);
+        }
         this.loc = l;
         skipNextLoadSave = true;
         closePreviewOverlay();
@@ -1055,6 +1241,15 @@ public class Pane {
     }
 
     public void load(final Runnable onDone, final boolean autoRefresh) {
+        if (searchMode) {
+            if (!autoRefresh && activeSearch != null) {
+                setLoading(true);
+                act.runSearchForPane(this, activeSearch, onDone);
+            } else if (onDone != null) {
+                try { onDone.run(); } catch (Throwable ignored) {}
+            }
+            return;
+        }
         if (inArchive()) {
             reloadArchive(onDone);
             return;
@@ -1286,6 +1481,10 @@ public class Pane {
     }
 
     public boolean goUp() {
+        if (searchMode) {
+            exitSearchMode();
+            return true;
+        }
         if (inArchive()) {
             goUpArchive();
             return true;

@@ -17,6 +17,8 @@ public class FileItem {
     public boolean isDir;
     public long size;
     public long mtime;
+    /** 创建时间（搜索结果统计最早/最晚创建用；取不到时回退 mtime） */
+    public long ctime;
     public int kind;
     /** 本地：绝对路径；SMB：smb://host/share/path 形式（已编码） */
     public String path;

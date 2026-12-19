@@ -30,6 +30,7 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.AdapterView;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -67,7 +68,14 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.text.SimpleDateFormat;
+import java.time.DayOfWeek;
+import java.time.LocalDate;
+import java.time.YearMonth;
+import java.time.ZoneId;
+import java.time.temporal.TemporalAdjusters;
 import java.util.Date;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import jcifs.smb.SmbFile;
 import jcifs.smb.SmbRandomAccessFile;
@@ -126,6 +134,109 @@ public class MainActivity extends Activity implements Pane.Host {
     /** 搜索类型过滤：0 全部 / 1 图片 / 2 视频 / 3 音频 / 4 文档 / 5 压缩包 / 6 安装包 */
     private int searchFilter = 0;
     private static final String[] SEARCH_FILTER_LABELS = {"全部", "图片", "视频", "音频", "文档", "压缩包", "安装包"};
+
+    // ===== 新版居中直角搜索弹窗（关键词 + AI 本地解析 + 自定义过滤） =====
+    private static final int TYPE_IMAGE = 1;
+    private static final int TYPE_VIDEO = 2;
+    private static final int TYPE_AUDIO = 4;
+    private static final int TYPE_DOC = 8;
+    private static final int TYPE_ARCHIVE = 16;
+    private static final int TYPE_APK = 32;
+    private static final int TYPE_FOLDER = 64;
+    private static final int TYPE_ALL = 127;
+    private static final int MAX_SEARCH_RESULTS = 5000;
+    private FrameLayout searchModalOverlay = null;
+    private SearchSpec lastSearchSpec = null;
+    private TextView searchAiHintView = null;
+
+    /** 一次搜索的完整条件（可在「刷新 / 重新搜索」时原样重跑） */
+    public static class SearchSpec {
+        public Location rootLoc;
+        public String keyword = "";
+        public String aiText = "";
+        public int typeMask = TYPE_ALL;
+        public String customExts = "";
+        public String exclude = "";
+        public long minSize = -1;   // 字节，-1 不限
+        public long maxSize = -1;
+        public long minTime = -1;   // 修改时间起止毫秒，-1 不限
+        public long maxTime = -1;
+        public boolean recursive = true;
+        public boolean includeHidden = false;
+        // 运行前预处理
+        public transient java.util.List<String> extList = new ArrayList<String>();
+        public transient java.util.List<String> excludeList = new ArrayList<String>();
+        public transient String keywordLower = "";
+
+        public void prepareForRun() {
+            extList = splitTokens(customExts, true);
+            excludeList = splitTokens(exclude, false);
+            keywordLower = keyword == null ? "" : keyword.trim().toLowerCase(Locale.ROOT);
+        }
+
+        static java.util.List<String> splitTokens(String raw, boolean isExt) {
+            java.util.ArrayList<String> out = new java.util.ArrayList<String>();
+            if (raw == null) return out;
+            String[] arr = raw.split("[,，;；\\s]+");
+            for (String a : arr) {
+                if (a == null) continue;
+                String t = a.trim().toLowerCase(Locale.ROOT);
+                if (t.isEmpty()) continue;
+                if (isExt && t.startsWith(".")) t = t.substring(1);
+                if (!t.isEmpty() && !out.contains(t)) out.add(t);
+            }
+            return out;
+        }
+
+        public String shortFilterSummary() {
+            java.util.ArrayList<String> parts = new java.util.ArrayList<String>();
+            String kw = keyword == null ? "" : keyword.trim();
+            if (!kw.isEmpty()) parts.add("关键词「" + kw + "」");
+            if (customExts != null && !customExts.trim().isEmpty()) {
+                parts.add("后缀：" + customExts.trim());
+            } else if (typeMask != TYPE_ALL) {
+                parts.add("类型：" + typeNames(typeMask));
+            }
+            if (exclude != null && !exclude.trim().isEmpty()) parts.add("排除：" + exclude.trim());
+            if (minSize >= 0 || maxSize >= 0) {
+                if (minSize >= 0 && maxSize >= 0) parts.add("大小：" + Ui.fmtSize(minSize) + "～" + Ui.fmtSize(maxSize));
+                else if (minSize >= 0) parts.add("大小：≥" + Ui.fmtSize(minSize));
+                else parts.add("大小：≤" + Ui.fmtSize(maxSize));
+            }
+            if (minTime > 0 || maxTime > 0) {
+                String a = minTime > 0 ? Ui.fmtDate(minTime) : "最早";
+                String b = maxTime > 0 ? Ui.fmtDate(maxTime) : "最新";
+                parts.add("修改时间：" + a + "～" + b);
+            }
+            if (!recursive) parts.add("仅当前目录");
+            if (includeHidden) parts.add("含隐藏文件");
+            if (parts.isEmpty()) parts.add("全部文件");
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < parts.size(); i++) {
+                if (i > 0) sb.append(" · ");
+                sb.append(parts.get(i));
+            }
+            return sb.toString();
+        }
+    }
+
+    private static String typeNames(int mask) {
+        if (mask == TYPE_ALL || mask == 0) return "全部";
+        java.util.ArrayList<String> out = new java.util.ArrayList<String>();
+        if ((mask & TYPE_IMAGE) != 0) out.add("图片");
+        if ((mask & TYPE_VIDEO) != 0) out.add("视频");
+        if ((mask & TYPE_AUDIO) != 0) out.add("音频");
+        if ((mask & TYPE_DOC) != 0) out.add("文档");
+        if ((mask & TYPE_ARCHIVE) != 0) out.add("压缩包");
+        if ((mask & TYPE_APK) != 0) out.add("安装包");
+        if ((mask & TYPE_FOLDER) != 0) out.add("文件夹");
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < out.size(); i++) {
+            if (i > 0) sb.append("/");
+            sb.append(out.get(i));
+        }
+        return sb.toString();
+    }
     /** 最近一次搜索的结果列表：搜索结果里打开图片/视频/音频时，用搜索结果里同类型条目作为查看器/播放器列表 */
     private List<FileItem> searchFoundRef = new ArrayList<>();
     /** 非空时 collectMediaList 改从该列表（搜索结果）收集媒体，而不是当前窗格里的同目录条目 */
@@ -938,7 +1049,7 @@ public class MainActivity extends Activity implements Pane.Host {
         if (bottomBar != null) bottomBar.setVisibility(View.VISIBLE);
         if (btnTopSearch != null) btnTopSearch.setVisibility(View.VISIBLE);
         if (btnSwapPane != null) btnSwapPane.setVisibility(viewMode != MODE_DUAL ? View.VISIBLE : View.GONE);
-        if (topPath != null && active != null && active.loc != null) topPath.setText(active.loc.title());
+        if (topPath != null && active != null && active.loc != null) topPath.setText(active.displayTitle());
         updateTopLoading();
         refreshBottomBar();
     }
@@ -2139,7 +2250,7 @@ public class MainActivity extends Activity implements Pane.Host {
         active = p;
         left.setActive(active == left);
         right.setActive(active == right);
-        if (!libraryOpen && topPath != null && active != null && active.loc != null) topPath.setText(active.loc.title());
+        if (!libraryOpen && topPath != null && active != null && active.loc != null) topPath.setText(active.displayTitle());
         updateTopLoading();
         arrangePanes();
         refreshBottomBar();
@@ -2216,14 +2327,14 @@ public class MainActivity extends Activity implements Pane.Host {
     @Override
     public void onPaneActivated(Pane p) {
         if (active == p) {
-            if (!libraryOpen && topPath != null && p != null && p.loc != null) topPath.setText(p.loc.title());
+            if (!libraryOpen && topPath != null && p != null && p.loc != null) topPath.setText(p.displayTitle());
             updateTopLoading();
             return;
         }
         active = p;
         left.setActive(p == left);
         right.setActive(p == right);
-        if (!libraryOpen && topPath != null && p != null && p.loc != null) topPath.setText(p.loc.title());
+        if (!libraryOpen && topPath != null && p != null && p.loc != null) topPath.setText(p.displayTitle());
         updateTopLoading();
         refreshBottomBar();
     }
@@ -2231,7 +2342,7 @@ public class MainActivity extends Activity implements Pane.Host {
     @Override
     public void onSelectionChanged(Pane p) {
         if (p == active) refreshBottomBar();
-        if (!libraryOpen && topPath != null && active != null && active.loc != null) topPath.setText(active.loc.title());
+        if (!libraryOpen && topPath != null && active != null && active.loc != null) topPath.setText(active.displayTitle());
         updateTopLoading();
     }
 
@@ -2244,10 +2355,29 @@ public class MainActivity extends Activity implements Pane.Host {
     private void refreshBottomBar() {
         if (bottomButtons == null || active == null) return;
         bottomButtons.removeAllViews();
-        if (!libraryOpen && topPath != null && active != null && active.loc != null) topPath.setText(active.loc.title());
+        if (!libraryOpen && topPath != null && active != null && active.loc != null) topPath.setText(active.displayTitle());
         updateTopLoading();
         if (active.inArchive()) {
             refreshArchiveBottomBar();
+            return;
+        }
+        if (active.searchMode) {
+            addBottomBtn("← 返回", new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    active.exitSearchMode();
+                }
+            });
+            addBottomBtn("搜索", new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    openSearchModal();
+                }
+            });
+            View bottomRefresh = buildRefreshButton(false);
+            bottomButtons.addView(bottomRefresh);
+            applyRefreshVisual(refreshing);
+            addDotsBtn();
             return;
         }
         addBottomBtn("← 返回", new View.OnClickListener() {
@@ -2398,6 +2528,16 @@ public class MainActivity extends Activity implements Pane.Host {
                 });
             }
             if (selForExtract.size() == 1 && selForExtract.get(0) != null) {
+                if (p.searchMode) {
+                    final FileItem locItem = selForExtract.get(0);
+                    labels.add("所在位置");
+                    acts.add(new Runnable() {
+                        @Override
+                        public void run() {
+                            locateSelectedSearchResult(p, locItem);
+                        }
+                    });
+                }
                 labels.add("属性");
                 acts.add(new Runnable() {
                     @Override
@@ -2475,6 +2615,22 @@ public class MainActivity extends Activity implements Pane.Host {
             });
         } else {
             // 排序 / 网络已移到右上角「更多选项」，搜索改为右上角放大镜按钮
+            if (p.searchMode) {
+                labels.add("重新搜索");
+                acts.add(new Runnable() {
+                    @Override
+                    public void run() {
+                        openSearchModal();
+                    }
+                });
+                labels.add("退出搜索结果");
+                acts.add(new Runnable() {
+                    @Override
+                    public void run() {
+                        p.exitSearchMode();
+                    }
+                });
+            }
             if (clipboard != null && !clipboard.isEmpty()) {
                 labels.add("粘贴");
                 acts.add(new Runnable() {
@@ -2909,6 +3065,10 @@ public class MainActivity extends Activity implements Pane.Host {
     }
 
     public void onHeaderClicked(final Pane p) {
+        if (p.searchMode) {
+            openSearchModal();
+            return;
+        }
         if (p.loc.type == Location.LOCAL) {
             openJumpSub(p);
         } else {
@@ -4422,9 +4582,9 @@ public class MainActivity extends Activity implements Pane.Host {
         }
     }
 
-    /** 搜索：右侧二级面板 */
+    /** 搜索：点击右上角放大镜，弹出居中直角搜索弹窗（AI 智能查询 + 自定义过滤） */
     private void searchDialog() {
-        openSearchSub();
+        openSearchModal();
     }
 
     private void openSearchSub() {
@@ -7705,10 +7865,903 @@ public class MainActivity extends Activity implements Pane.Host {
         }
     }
 
+    // ==================== 居中直角搜索弹窗 + AI 本地查询 + 搜索结果窗格 ====================
+
+    private static class SearchForm {
+        EditText ai, kw, exts, exclude, minMb, maxMb, dateFrom, dateTo;
+        TextView aiHint;
+        CheckBox recursive, hidden;
+        TextView[] typeChips;
+        int typeMask = TYPE_ALL;
+        Runnable refreshTypes;
+    }
+
+    private EditText makeSearchEdit(String hint, String value, int inputType) {
+        EditText e = new EditText(this);
+        e.setHint(hint);
+        e.setText(value == null ? "" : value);
+        e.setSingleLine(true);
+        e.setTextSize(12.5f);
+        e.setTextColor(Ui.COLOR_TEXT);
+        e.setHintTextColor(Ui.COLOR_SUB);
+        e.setInputType(inputType);
+        e.setPadding(Ui.dp(this, 9), Ui.dp(this, 8), Ui.dp(this, 9), Ui.dp(this, 8));
+        e.setBackground(Ui.roundBg(Ui.dark ? 0xFF121418 : 0xFFFFFFFF, Ui.COLOR_DIVIDER, 0, this));
+        return e;
+    }
+
+    private TextView makeSearchChip(String label, View.OnClickListener click) {
+        TextView c = new TextView(this);
+        c.setText(label);
+        c.setTextSize(11.5f);
+        c.setGravity(Gravity.CENTER);
+        c.setSingleLine(true);
+        c.setPadding(Ui.dp(this, 4), Ui.dp(this, 7), Ui.dp(this, 4), Ui.dp(this, 7));
+        c.setOnClickListener(click);
+        styleSearchChip(c, false);
+        return c;
+    }
+
+    private void styleSearchChip(TextView c, boolean sel) {
+        if (c == null) return;
+        c.setTextColor(sel ? Ui.COLOR_PRIMARY : Ui.COLOR_TEXT);
+        c.setTypeface(sel ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        c.setBackground(Ui.roundBg(sel ? Ui.COLOR_SELECT : Ui.COLOR_PANEL_BG,
+                sel ? Ui.COLOR_PRIMARY : Ui.COLOR_DIVIDER, 0, this));
+    }
+
+    private TextView makeSearchBtn(String label, boolean primary, View.OnClickListener click) {
+        TextView b = new TextView(this);
+        b.setText(label);
+        b.setTextSize(12.5f);
+        b.setTypeface(primary ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        b.setGravity(Gravity.CENTER);
+        b.setPadding(Ui.dp(this, 6), Ui.dp(this, 10), Ui.dp(this, 6), Ui.dp(this, 10));
+        if (primary) {
+            b.setTextColor(0xFFFFFFFF);
+            b.setBackground(Ui.roundBg(Ui.COLOR_PRIMARY, Ui.COLOR_PRIMARY, 0, this));
+        } else {
+            b.setTextColor(Ui.COLOR_TEXT);
+            b.setBackground(Ui.roundBg(Ui.COLOR_PANEL_BG, Ui.COLOR_PANEL_STROKE, 0, this));
+        }
+        b.setOnClickListener(click);
+        return b;
+    }
+
+    private TextView makeSearchLabel(String text) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(10.5f);
+        t.setTextColor(Ui.COLOR_SUB);
+        t.setPadding(Ui.dp(this, 1), Ui.dp(this, 5), Ui.dp(this, 1), Ui.dp(this, 1));
+        return t;
+    }
+
+    private void addSearchEdgeLabel(LinearLayout parent, String text) {
+        Ui.addSectionTitle(parent, text, this);
+    }
+
+    /** 点击右上角放大镜：居中直角弹窗，包含 AI 智能查询、关键词、类型多选、自定义后缀/排除、大小、时间等过滤 */
+    private void openSearchModal() {
+        final Pane pane = active;
+        if (pane == null || pane.loc == null) return;
+        if (pane.inArchive()) {
+            Ui.toast(this, "请先退出压缩包预览再搜索");
+            return;
+        }
+        if (pane.loc.type == Location.SMB_ROOT) {
+            Ui.toast(this, "请先进入具体文件夹或网络共享后再搜索");
+            return;
+        }
+        if (searchModalOverlay != null) return;
+        if (propsOverlay != null) closeProperties();
+        hideAllPanels();
+        final Location root = copyLocation(pane.loc);
+        final SearchSpec prev = lastSearchSpec;
+        final SearchForm form = new SearchForm();
+        form.typeMask = prev != null ? prev.typeMask : TYPE_ALL;
+
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(0, 0, 0, Ui.dp(this, 4));
+
+        // 顶端绿色细条：直角硬朗风格点缀
+        View topStripe = new View(this);
+        topStripe.setBackgroundColor(Ui.COLOR_PRIMARY);
+        LinearLayout.LayoutParams tslp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 3));
+        tslp.bottomMargin = Ui.dp(this, 6);
+        body.addView(topStripe, tslp);
+
+        TextView scope = new TextView(this);
+        scope.setText("搜索范围：" + root.title() + (root.type == Location.LOCAL ? "（当前窗格目录）" : "（当前共享）"));
+        scope.setTextSize(10.5f);
+        scope.setTextColor(Ui.COLOR_SUB);
+        scope.setSingleLine(true);
+        scope.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        body.addView(scope);
+
+        // ---------- AI 智能查询 ----------
+        addSearchEdgeLabel(body, "AI 智能查询（本地离线解析，不联网）");
+        form.ai = makeSearchEdit("用一句话描述：近7天的图片 / 大于100M的视频 / 名字带备份的压缩包", prev != null ? prev.aiText : "", InputType.TYPE_CLASS_TEXT);
+        body.addView(form.ai, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout aiWrap = new LinearLayout(this);
+        aiWrap.setOrientation(LinearLayout.VERTICAL);
+        final String[][] aiExamples = {
+                {"近7天的图片", "大于100M的视频"},
+                {"名字带备份的压缩包", "今年的文档"}
+        };
+        for (final String[] pair : aiExamples) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rlp.topMargin = Ui.dp(this, 4);
+            for (int i = 0; i < pair.length; i++) {
+                final String ex = pair[i];
+                TextView chip = makeSearchChip(ex, new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        form.ai.setText(ex);
+                        applyAiToForm(form, ex);
+                    }
+                });
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                clp.setMargins(Ui.dp(this, 2), 0, Ui.dp(this, 2), 0);
+                row.addView(chip, clp);
+            }
+            aiWrap.addView(row, rlp);
+        }
+        body.addView(aiWrap, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final TextView aiBtn = makeSearchBtn("AI 解析并填入下面的过滤条件", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                applyAiToForm(form, form.ai.getText() == null ? "" : form.ai.getText().toString());
+            }
+        });
+        aiBtn.setTextColor(Ui.COLOR_PRIMARY);
+        LinearLayout.LayoutParams ablp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ablp.topMargin = Ui.dp(this, 6);
+        body.addView(aiBtn, ablp);
+
+        form.aiHint = new TextView(this);
+        form.aiHint.setText("AI 解析后会填入关键词、类型、大小、时间等条件，仍可手动修改；不联网、不上传任何内容。");
+        form.aiHint.setTextSize(10.5f);
+        form.aiHint.setTextColor(Ui.COLOR_SUB);
+        form.aiHint.setPadding(Ui.dp(this, 1), Ui.dp(this, 5), Ui.dp(this, 1), Ui.dp(this, 2));
+        body.addView(form.aiHint);
+        searchAiHintView = form.aiHint;
+
+        // ---------- 关键词 ----------
+        addSearchEdgeLabel(body, "关键词（文件名包含，可留空，仅按过滤条件搜索）");
+        form.kw = makeSearchEdit("输入文件名关键词", prev != null ? prev.keyword : lastSearchQuery, InputType.TYPE_CLASS_TEXT);
+        body.addView(form.kw, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // ---------- 类型多选 ----------
+        addSearchEdgeLabel(body, "类型过滤（可多选；都不选则等同「全部」）");
+        final String[] typeLabels = {"全部", "图片", "视频", "音频", "文档", "压缩包", "安装包", "文件夹"};
+        final int[] typeBits = {0, TYPE_IMAGE, TYPE_VIDEO, TYPE_AUDIO, TYPE_DOC, TYPE_ARCHIVE, TYPE_APK, TYPE_FOLDER};
+        form.typeChips = new TextView[typeLabels.length];
+        form.refreshTypes = new Runnable() {
+            @Override
+            public void run() {
+                for (int i = 0; i < form.typeChips.length; i++) {
+                    boolean sel;
+                    if (i == 0) sel = form.typeMask == TYPE_ALL;
+                    else sel = form.typeMask != TYPE_ALL && (form.typeMask & typeBits[i]) != 0;
+                    styleSearchChip(form.typeChips[i], sel);
+                }
+            }
+        };
+        LinearLayout typeRow = null;
+        for (int i = 0; i < typeLabels.length; i++) {
+            if (i % 4 == 0) {
+                typeRow = new LinearLayout(this);
+                typeRow.setOrientation(LinearLayout.HORIZONTAL);
+                LinearLayout.LayoutParams trlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                trlp.topMargin = Ui.dp(this, 4);
+                body.addView(typeRow, trlp);
+            }
+            final int idx = i;
+            TextView chip = makeSearchChip(typeLabels[i], new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (idx == 0) {
+                        form.typeMask = TYPE_ALL;
+                    } else {
+                        int cur = form.typeMask == TYPE_ALL ? 0 : form.typeMask;
+                        cur ^= typeBits[idx];
+                        form.typeMask = (cur == 0) ? TYPE_ALL : cur;
+                    }
+                    form.refreshTypes.run();
+                }
+            });
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            clp.setMargins(Ui.dp(this, 2), 0, Ui.dp(this, 2), 0);
+            typeRow.addView(chip, clp);
+            form.typeChips[i] = chip;
+        }
+        form.refreshTypes.run();
+
+        // ---------- 自定义过滤 ----------
+        addSearchEdgeLabel(body, "自定义后缀（填了以后只搜这些后缀，如 psd,ai,log；留空不限）");
+        form.exts = makeSearchEdit("例如：psd,ai,log（逗号分隔）", prev != null ? prev.customExts : "", InputType.TYPE_CLASS_TEXT);
+        body.addView(form.exts, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        addSearchEdgeLabel(body, "排除关键词或后缀（逗号分隔，如 cache,tmp,.log；含这些的文件夹会跳过）");
+        form.exclude = makeSearchEdit("例如：cache,tmp,.log", prev != null ? prev.exclude : "", InputType.TYPE_CLASS_TEXT);
+        body.addView(form.exclude, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // ---------- 大小 ----------
+        addSearchEdgeLabel(body, "文件大小（MB，可只填一个；留空不限）");
+        LinearLayout sizeRow = new LinearLayout(this);
+        sizeRow.setOrientation(LinearLayout.HORIZONTAL);
+        form.minMb = makeSearchEdit("最小 MB", prev != null && prev.minSize >= 0 ? trimNum(prev.minSize / 1048576.0) : "", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        form.maxMb = makeSearchEdit("最大 MB", prev != null && prev.maxSize >= 0 ? trimNum(prev.maxSize / 1048576.0) : "", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        sl.rightMargin = Ui.dp(this, 4);
+        sizeRow.addView(form.minMb, sl);
+        LinearLayout.LayoutParams sr = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        sr.leftMargin = Ui.dp(this, 4);
+        sizeRow.addView(form.maxMb, sr);
+        body.addView(sizeRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout sizeQuick = new LinearLayout(this);
+        sizeQuick.setOrientation(LinearLayout.HORIZONTAL);
+        final String[][] sizePresets = {{"不限", "", ""}, {"小于 10M", "", "10"}, {"10–100M", "10", "100"}, {"大于 100M", "100", ""}};
+        for (final String[] sp : sizePresets) {
+            TextView chip = makeSearchChip(sp[0], new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    form.minMb.setText(sp[1]);
+                    form.maxMb.setText(sp[2]);
+                }
+            });
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            clp.setMargins(Ui.dp(this, 2), Ui.dp(this, 4), Ui.dp(this, 2), 0);
+            sizeQuick.addView(chip, clp);
+        }
+        body.addView(sizeQuick, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // ---------- 时间 ----------
+        addSearchEdgeLabel(body, "修改时间范围（起止日期，格式 yyyy-MM-dd；留空不限）");
+        LinearLayout dateRow = new LinearLayout(this);
+        dateRow.setOrientation(LinearLayout.HORIZONTAL);
+        form.dateFrom = makeSearchEdit("起始，如 2025-01-01", prev != null && prev.minTime > 0 ? Ui.fmtDate(prev.minTime) : "", InputType.TYPE_CLASS_DATETIME | InputType.TYPE_DATETIME_VARIATION_DATE);
+        form.dateTo = makeSearchEdit("结束，如 2025-12-31", prev != null && prev.maxTime > 0 ? Ui.fmtDate(prev.maxTime) : "", InputType.TYPE_CLASS_DATETIME | InputType.TYPE_DATETIME_VARIATION_DATE);
+        LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        dl.rightMargin = Ui.dp(this, 4);
+        dateRow.addView(form.dateFrom, dl);
+        LinearLayout.LayoutParams dr = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        dr.leftMargin = Ui.dp(this, 4);
+        dateRow.addView(form.dateTo, dr);
+        body.addView(dateRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout dateQuick = new LinearLayout(this);
+        dateQuick.setOrientation(LinearLayout.HORIZONTAL);
+        final String[] datePresets = {"不限", "今天", "近7天", "近30天", "今年"};
+        for (final String dp : datePresets) {
+            TextView chip = makeSearchChip(dp, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    LocalDate today = LocalDate.now();
+                    if ("不限".equals(dp)) {
+                        form.dateFrom.setText("");
+                        form.dateTo.setText("");
+                    } else if ("今天".equals(dp)) {
+                        form.dateFrom.setText(today.toString());
+                        form.dateTo.setText(today.toString());
+                    } else if ("近7天".equals(dp)) {
+                        form.dateFrom.setText(today.minusDays(6).toString());
+                        form.dateTo.setText(today.toString());
+                    } else if ("近30天".equals(dp)) {
+                        form.dateFrom.setText(today.minusDays(29).toString());
+                        form.dateTo.setText(today.toString());
+                    } else if ("今年".equals(dp)) {
+                        form.dateFrom.setText(LocalDate.of(today.getYear(), 1, 1).toString());
+                        form.dateTo.setText(today.toString());
+                    }
+                }
+            });
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            clp.setMargins(Ui.dp(this, 1), Ui.dp(this, 4), Ui.dp(this, 1), 0);
+            dateQuick.addView(chip, clp);
+        }
+        body.addView(dateQuick, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // ---------- 其他开关 ----------
+        LinearLayout opts = new LinearLayout(this);
+        opts.setOrientation(LinearLayout.HORIZONTAL);
+        opts.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        olp.topMargin = Ui.dp(this, 8);
+        form.recursive = new CheckBox(this);
+        form.recursive.setText("递归搜索子文件夹");
+        form.recursive.setTextSize(11.5f);
+        form.recursive.setTextColor(Ui.COLOR_TEXT);
+        form.recursive.setChecked(prev == null || prev.recursive);
+        try { form.recursive.setButtonTintList(ColorStateList.valueOf(Ui.COLOR_PRIMARY)); } catch (Throwable ignored) {}
+        opts.addView(form.recursive, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        form.hidden = new CheckBox(this);
+        form.hidden.setText("包含隐藏文件");
+        form.hidden.setTextSize(11.5f);
+        form.hidden.setTextColor(Ui.COLOR_TEXT);
+        form.hidden.setChecked(prev != null ? prev.includeHidden : Ui.showHiddenFiles);
+        try { form.hidden.setButtonTintList(ColorStateList.valueOf(Ui.COLOR_PRIMARY)); } catch (Throwable ignored) {}
+        opts.addView(form.hidden, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        body.addView(opts, olp);
+
+        // ---------- 底部按钮：重置 / 确定搜索 ----------
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams brlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        brlp.topMargin = Ui.dp(this, 10);
+        TextView resetBtn = makeSearchBtn("重置", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                form.ai.setText("");
+                form.kw.setText("");
+                form.exts.setText("");
+                form.exclude.setText("");
+                form.minMb.setText("");
+                form.maxMb.setText("");
+                form.dateFrom.setText("");
+                form.dateTo.setText("");
+                form.recursive.setChecked(true);
+                form.hidden.setChecked(Ui.showHiddenFiles);
+                form.typeMask = TYPE_ALL;
+                form.refreshTypes.run();
+                form.aiHint.setText("已重置。可输入关键词或直接设置过滤条件，也可用上面的 AI 一句话查询。");
+            }
+        });
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        rlp.rightMargin = Ui.dp(this, 5);
+        btnRow.addView(resetBtn, rlp);
+        TextView okBtn = makeSearchBtn("确定搜索", true, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                SearchSpec spec = collectSpecFromForm(form, root);
+                if (spec == null) return;
+                lastSearchSpec = spec;
+                lastSearchQuery = spec.keyword;
+                closeSearchModal();
+                startPaneSearch(pane, spec);
+            }
+        });
+        LinearLayout.LayoutParams olp2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2f);
+        olp2.leftMargin = Ui.dp(this, 5);
+        btnRow.addView(okBtn, olp2);
+        body.addView(btnRow, brlp);
+
+        searchModalOverlay = Ui.angularDialog(this, "搜索", body, 0.94f, new Runnable() {
+            @Override
+            public void run() {
+                closeSearchModal();
+            }
+        });
+        addContentView(searchModalOverlay, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private void closeSearchModal() {
+        if (searchModalOverlay == null) return;
+        try {
+            ViewGroup parent = (ViewGroup) searchModalOverlay.getParent();
+            if (parent != null) parent.removeView(searchModalOverlay);
+        } catch (Throwable ignored) {
+        }
+        searchModalOverlay = null;
+        searchAiHintView = null;
+    }
+
+    private SearchSpec collectSpecFromForm(SearchForm form, Location root) {
+        SearchSpec spec = new SearchSpec();
+        spec.rootLoc = copyLocation(root);
+        spec.keyword = form.kw.getText() == null ? "" : form.kw.getText().toString().trim();
+        spec.aiText = form.ai.getText() == null ? "" : form.ai.getText().toString().trim();
+        spec.typeMask = form.typeMask;
+        spec.customExts = form.exts.getText() == null ? "" : form.exts.getText().toString().trim();
+        spec.exclude = form.exclude.getText() == null ? "" : form.exclude.getText().toString().trim();
+        spec.recursive = form.recursive.isChecked();
+        spec.includeHidden = form.hidden.isChecked();
+        String s;
+        s = form.minMb.getText() == null ? "" : form.minMb.getText().toString().trim();
+        if (!s.isEmpty()) {
+            try {
+                double d = Double.parseDouble(s);
+                if (d < 0) throw new NumberFormatException();
+                spec.minSize = Math.round(d * 1048576.0);
+            } catch (Throwable t) {
+                Ui.toast(this, "最小大小格式不正确，请填数字（单位 MB）");
+                return null;
+            }
+        }
+        s = form.maxMb.getText() == null ? "" : form.maxMb.getText().toString().trim();
+        if (!s.isEmpty()) {
+            try {
+                double d = Double.parseDouble(s);
+                if (d < 0) throw new NumberFormatException();
+                spec.maxSize = Math.round(d * 1048576.0);
+            } catch (Throwable t) {
+                Ui.toast(this, "最大大小格式不正确，请填数字（单位 MB）");
+                return null;
+            }
+        }
+        if (spec.minSize >= 0 && spec.maxSize >= 0 && spec.minSize > spec.maxSize) {
+            Ui.toast(this, "最小大小不能大于最大大小");
+            return null;
+        }
+        s = form.dateFrom.getText() == null ? "" : form.dateFrom.getText().toString().trim();
+        if (!s.isEmpty()) {
+            try {
+                spec.minTime = parseSearchDateBound(s, false);
+            } catch (Throwable t) {
+                Ui.toast(this, "起始日期格式应为 yyyy-MM-dd");
+                return null;
+            }
+        }
+        s = form.dateTo.getText() == null ? "" : form.dateTo.getText().toString().trim();
+        if (!s.isEmpty()) {
+            try {
+                spec.maxTime = parseSearchDateBound(s, true);
+            } catch (Throwable t) {
+                Ui.toast(this, "结束日期格式应为 yyyy-MM-dd");
+                return null;
+            }
+        }
+        if (spec.minTime > 0 && spec.maxTime > 0 && spec.minTime > spec.maxTime) {
+            Ui.toast(this, "起始日期不能晚于结束日期");
+            return null;
+        }
+        boolean hasFilter = !spec.keyword.isEmpty()
+                || spec.typeMask != TYPE_ALL
+                || !spec.customExts.isEmpty()
+                || !spec.exclude.isEmpty()
+                || spec.minSize >= 0 || spec.maxSize >= 0
+                || spec.minTime > 0 || spec.maxTime > 0;
+        if (!hasFilter) {
+            Ui.toast(this, "请输入关键词，或设置至少一个过滤条件（类型/后缀/大小/时间等）");
+            return null;
+        }
+        return spec;
+    }
+
+    private static String trimNum(double v) {
+        long l = Math.round(v);
+        if (Math.abs(v - l) < 1e-6) return String.valueOf(l);
+        return String.format(Locale.ROOT, "%.2f", v).replaceAll("0+$", "").replaceAll("\\.$", "");
+    }
+
+    /** 把 AI 解析结果填入弹窗表单（关键词、类型、后缀、大小、时间等） */
+    private void applyAiToForm(SearchForm form, String text) {
+        String raw = text == null ? "" : text.trim();
+        if (raw.isEmpty()) {
+            Ui.toast(this, "请先输入一句话描述，或点上面的示例");
+            return;
+        }
+        SearchSpec parsed = new SearchSpec();
+        boolean ok = parseAiQuery(raw, parsed);
+        if (!ok) {
+            form.aiHint.setText("AI 没识别出可用条件。可以试试：「近7天的图片」「大于100M的视频」「名字带备份的压缩包」「今年的文档」。");
+            form.aiHint.setTextColor(0xFFE0A128);
+            return;
+        }
+        form.kw.setText(parsed.keyword);
+        form.typeMask = parsed.typeMask;
+        form.exts.setText(parsed.customExts);
+        form.minMb.setText(parsed.minSize >= 0 ? trimNum(parsed.minSize / 1048576.0) : "");
+        form.maxMb.setText(parsed.maxSize >= 0 ? trimNum(parsed.maxSize / 1048576.0) : "");
+        form.dateFrom.setText(parsed.minTime > 0 ? Ui.fmtDate(parsed.minTime) : "");
+        form.dateTo.setText(parsed.maxTime > 0 ? Ui.fmtDate(parsed.maxTime) : "");
+        if (parsed.includeHidden) form.hidden.setChecked(true);
+        form.refreshTypes.run();
+        form.aiHint.setTextColor(Ui.COLOR_SUB);
+        form.aiHint.setText("AI 已解析并填入：" + parsed.shortFilterSummary() + "（可继续手动调整，再点「确定搜索」）");
+    }
+
+    private static String aiCut(String text, Matcher m) {
+        return text.substring(0, m.start()) + " " + text.substring(m.end());
+    }
+
+    private static long dayStartMillis(LocalDate d) {
+        return d.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli();
+    }
+
+    private static long dayEndMillis(LocalDate d) {
+        return d.atTime(23, 59, 59, 999_000_000).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+    }
+
+    private static long parseSearchDateBound(String raw, boolean end) {
+        String t = raw == null ? "" : raw.trim().replace('/', '-').replace('.', '-');
+        LocalDate d;
+        if (t.matches("\\d{4}")) {
+            int y = Integer.parseInt(t);
+            d = end ? LocalDate.of(y, 12, 31) : LocalDate.of(y, 1, 1);
+        } else if (t.matches("\\d{4}-\\d{1,2}")) {
+            String[] p = t.split("-");
+            YearMonth ym = YearMonth.of(Integer.parseInt(p[0]), Integer.parseInt(p[1]));
+            d = end ? ym.atEndOfMonth() : ym.atDay(1);
+        } else {
+            String[] p = t.split("-");
+            if (p.length != 3) throw new IllegalArgumentException("bad date");
+            d = LocalDate.of(Integer.parseInt(p[0]), Integer.parseInt(p[1]), Integer.parseInt(p[2]));
+        }
+        return end ? dayEndMillis(d) : dayStartMillis(d);
+    }
+
+    /** 把数值+单位换算成字节（默认 MB） */
+    private static long aiSizeBytes(String num, String unit) {
+        double v = Double.parseDouble(num);
+        String u = unit == null ? "" : unit.trim().toLowerCase(Locale.ROOT);
+        double mul;
+        if (u.startsWith("t")) mul = 1024.0 * 1024 * 1024 * 1024;
+        else if (u.startsWith("g")) mul = 1024.0 * 1024 * 1024;
+        else if (u.startsWith("k")) mul = 1024.0;
+        else if (u.equals("b")) mul = 1.0;
+        else mul = 1024.0 * 1024;   // MB 或无单位
+        return Math.round(v * mul);
+    }
+
+    /** 本地离线「AI 查询」：把一句中文描述解析成关键词 / 类型 / 后缀 / 大小 / 时间等搜索条件 */
+    private static boolean parseAiQuery(String raw, SearchSpec s) {
+        String t = raw == null ? "" : raw.trim();
+        if (t.isEmpty()) return false;
+        s.typeMask = TYPE_ALL;
+
+        // 1) 具体后缀（如 mp4 / pdf / zip）
+        Pattern extPat = Pattern.compile("(?i)(?<![a-z0-9])(psd|pdf|docx?|xlsx?|pptx?|txt|md|json|csv|log|zip|rar|7z|tar|gz|apk|mp4|mkv|mov|avi|jpg|jpeg|png|gif|webp|mp3|flac|wav|aac)(?![a-z0-9])");
+        Matcher em = extPat.matcher(t);
+        LinkedHashSet<String> exts = new LinkedHashSet<String>();
+        while (em.find()) exts.add(em.group(1).toLowerCase(Locale.ROOT));
+        if (!exts.isEmpty()) {
+            StringBuilder eb = new StringBuilder();
+            for (String e : exts) {
+                if (eb.length() > 0) eb.append(",");
+                eb.append(e);
+            }
+            s.customExts = eb.toString();
+            t = em.replaceAll(" ");
+        }
+
+        // 2) 大小（大于 / 超过 / 以上 … 小于 / 不到 / 以下 …）
+        Pattern pMin = Pattern.compile("(?i)(?:大于|超过|不小于|至少|>=|>)\\s*(\\d+(?:\\.\\d+)?)\\s*(tb|gb|mb|kb|b|t|g|m|k)?");
+        Matcher m = pMin.matcher(t);
+        if (m.find()) {
+            s.minSize = aiSizeBytes(m.group(1), m.group(2));
+            t = aiCut(t, m);
+        }
+        Pattern pMin2 = Pattern.compile("(?i)(\\d+(?:\\.\\d+)?)\\s*(tb|gb|mb|kb|b|t|g|m|k)\\s*(?:以上|及以上|起)");
+        m = pMin2.matcher(t);
+        if (m.find()) {
+            s.minSize = Math.max(s.minSize, aiSizeBytes(m.group(1), m.group(2)));
+            t = aiCut(t, m);
+        }
+        Pattern pMax = Pattern.compile("(?i)(?:小于|不到|不超过|至多|<=|<)\\s*(\\d+(?:\\.\\d+)?)\\s*(tb|gb|mb|kb|b|t|g|m|k)?");
+        m = pMax.matcher(t);
+        if (m.find()) {
+            s.maxSize = aiSizeBytes(m.group(1), m.group(2));
+            t = aiCut(t, m);
+        }
+        Pattern pMax2 = Pattern.compile("(?i)(\\d+(?:\\.\\d+)?)\\s*(tb|gb|mb|kb|b|t|g|m|k)\\s*(?:以下|以内|及以下)");
+        m = pMax2.matcher(t);
+        if (m.find()) {
+            s.maxSize = aiSizeBytes(m.group(1), m.group(2));
+            t = aiCut(t, m);
+        }
+
+        // 3) 时间（基于修改时间）
+        LocalDate today = LocalDate.now();
+        LocalDate ds = null, de = null;
+        if ((m = Pattern.compile("前天").matcher(t)).find()) {
+            ds = today.minusDays(2); de = ds; t = aiCut(t, m);
+        } else if ((m = Pattern.compile("昨天|昨日").matcher(t)).find()) {
+            ds = today.minusDays(1); de = ds; t = aiCut(t, m);
+        } else if ((m = Pattern.compile("今天|今日").matcher(t)).find()) {
+            ds = today; de = today; t = aiCut(t, m);
+        } else if ((m = Pattern.compile("(?:最近|近)\\s*(\\d+)\\s*天|(\\d+)\\s*天内").matcher(t)).find()) {
+            int n = Integer.parseInt(m.group(1) != null ? m.group(1) : m.group(2));
+            if (n < 1) n = 1;
+            ds = today.minusDays(n - 1); de = today; t = aiCut(t, m);
+        } else if ((m = Pattern.compile("最近\\s*一周|近\\s*一周|最近一周|近一周|一周内").matcher(t)).find()) {
+            ds = today.minusDays(6); de = today; t = aiCut(t, m);
+        } else if ((m = Pattern.compile("最近\\s*一个月|近\\s*一个月|最近一月|近一月|一个月内").matcher(t)).find()) {
+            ds = today.minusDays(29); de = today; t = aiCut(t, m);
+        } else if ((m = Pattern.compile("去年").matcher(t)).find()) {
+            int y = today.getYear() - 1; ds = LocalDate.of(y, 1, 1); de = LocalDate.of(y, 12, 31); t = aiCut(t, m);
+        } else if ((m = Pattern.compile("今年|本年").matcher(t)).find()) {
+            ds = LocalDate.of(today.getYear(), 1, 1); de = today; t = aiCut(t, m);
+        } else if ((m = Pattern.compile("(20\\d{2})\\s*年").matcher(t)).find()) {
+            int y = Integer.parseInt(m.group(1)); ds = LocalDate.of(y, 1, 1); de = LocalDate.of(y, 12, 31); t = aiCut(t, m);
+        } else if ((m = Pattern.compile("上个月|上月").matcher(t)).find()) {
+            YearMonth ym = YearMonth.from(today).minusMonths(1); ds = ym.atDay(1); de = ym.atEndOfMonth(); t = aiCut(t, m);
+        } else if ((m = Pattern.compile("这个月|本月").matcher(t)).find()) {
+            ds = today.withDayOfMonth(1); de = today; t = aiCut(t, m);
+        } else if ((m = Pattern.compile("上周|上星期").matcher(t)).find()) {
+            LocalDate mon = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).minusWeeks(1);
+            ds = mon; de = mon.plusDays(6); t = aiCut(t, m);
+        } else if ((m = Pattern.compile("本周|这周|这个星期|本星期").matcher(t)).find()) {
+            ds = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)); de = today; t = aiCut(t, m);
+        }
+        if (ds != null && de != null) {
+            s.minTime = dayStartMillis(ds);
+            s.maxTime = dayEndMillis(de);
+        }
+
+        // 4) 类型
+        int mask = 0;
+        String[][] typePatterns = {
+                {"图片|照片|相片|截图|图像|壁纸", String.valueOf(TYPE_IMAGE)},
+                {"视频|影片|电影|录像", String.valueOf(TYPE_VIDEO)},
+                {"音频|音乐|歌曲|录音", String.valueOf(TYPE_AUDIO)},
+                {"文档|表格|演示文稿|幻灯片|文本文件", String.valueOf(TYPE_DOC)},
+                {"压缩包|压缩文件|归档包|解压包", String.valueOf(TYPE_ARCHIVE)},
+                {"安装包", String.valueOf(TYPE_APK)},
+                {"文件夹|目录", String.valueOf(TYPE_FOLDER)}
+        };
+        for (String[] tp : typePatterns) {
+            Matcher tm = Pattern.compile(tp[0]).matcher(t);
+            if (tm.find()) {
+                mask |= Integer.parseInt(tp[1]);
+                t = tm.replaceAll(" ");
+            }
+        }
+        if (mask != 0) s.typeMask = mask;
+
+        // 5) 隐藏文件
+        if ((m = Pattern.compile("隐藏文件|隐藏").matcher(t)).find()) {
+            s.includeHidden = true;
+            t = aiCut(t, m);
+        }
+
+        // 6) 剩余文字作为关键词（去掉口语填充词）
+        t = t.replaceAll("[，,。.！!？?、；;：:\"“”'‘’（）()\\[\\]【】]", " ");
+        String[] fills = {"帮我找一下", "帮我查找", "帮我搜索", "帮我找", "帮我", "我想找", "想要", "我要", "想找", "找一下", "查找一下", "搜索一下", "查找", "搜索", "名字里面带", "名字里带", "名字带", "名字包含", "名字含有", "文件名包含", "文件名带", "文件名叫", "包含", "含有", "关于", "相关的", "相关", "所有", "全部", "那些", "一些", "这些", "最近的", "最近", "最新", "文件", "里面", "拍的", "一下", "那个", "这个", "我的", "请", "把", "的", "和", "与", "我", "是", "吗", "吧", "呢", "了"};
+        for (String f : fills) {
+            if (f.length() >= 2 || t.length() > f.length()) t = t.replace(f, " ");
+        }
+        t = t.replaceAll("\\s+", " ").trim();
+        if (!t.isEmpty()) {
+            String[] toks = t.split(" ");
+            boolean allAscii = true;
+            StringBuilder joined = new StringBuilder();
+            for (String tok : toks) {
+                if (tok.isEmpty()) continue;
+                for (int i = 0; i < tok.length(); i++) if (tok.charAt(i) > 127) allAscii = false;
+                if (joined.length() > 0 && allAscii) joined.append(" ");
+                joined.append(tok);
+            }
+            if (!allAscii) {
+                // 中文多个词直接拼接（如 "季度 报告" → "季度报告"）
+                joined.setLength(0);
+                for (String tok : toks) if (!tok.isEmpty()) joined.append(tok);
+            }
+            s.keyword = joined.toString();
+        } else {
+            s.keyword = "";
+        }
+        if (s.keyword.length() > 40) s.keyword = s.keyword.substring(0, 40);
+        if (s.minSize >= 0 && s.maxSize >= 0 && s.minSize > s.maxSize) {
+            long tmp = s.minSize; s.minSize = s.maxSize; s.maxSize = tmp;
+        }
+        return !s.keyword.isEmpty() || s.typeMask != TYPE_ALL || !s.customExts.isEmpty()
+                || s.minSize >= 0 || s.maxSize >= 0 || s.minTime > 0 || s.maxTime > 0 || s.includeHidden;
+    }
+
+    private static Location copyLocation(Location src) {
+        Location l = new Location();
+        if (src == null) return l;
+        l.type = src.type;
+        l.path = src.path;
+        l.serverId = src.serverId;
+        l.share = src.share;
+        l.netProto = src.netProto;
+        return l;
+    }
+
+    private void startPaneSearch(final Pane pane, final SearchSpec spec) {
+        if (pane == null || spec == null) return;
+        searchFoundRef = new ArrayList<FileItem>();
+        pane.showSearchLoading(spec);
+        runSearchForPane(pane, spec, null);
+    }
+
+    /** 后台执行搜索，完成后把结果塞进对应窗格（九宫格 / 单列表 / 双列表都直接用 PaneAdapter 显示） */
+    public void runSearchForPane(final Pane pane, final SearchSpec spec, final Runnable onDone) {
+        if (pane == null || spec == null) return;
+        spec.prepareForRun();
+        final Location root = copyLocation(spec.rootLoc);
+        try {
+            bg.execute(new Runnable() {
+                @Override
+                public void run() {
+                    final List<FileItem> found = new ArrayList<FileItem>();
+                    String err = null;
+                    try {
+                        if (root.type == Location.LOCAL) {
+                            File dir = new File(root.path);
+                            if (!dir.exists()) err = "目录不存在";
+                            else if (!dir.canRead() && !dir.isDirectory()) err = "无法读取该目录";
+                            else searchLocalSpec(dir, spec, found, 0, new int[]{0});
+                        } else if (root.type == Location.SMB_SHARE && root.netProto > 0) {
+                            NetManager.Server srv = NetManager.find(root.serverId);
+                            if (srv == null) err = "服务器配置已删除";
+                            else searchNetSpec(srv, root.path, spec, found, 0);
+                        } else if (root.type == Location.SMB_SHARE) {
+                            SmbManager.Server srv = SmbManager.find(root.serverId);
+                            if (srv == null) err = "服务器配置已删除";
+                            else searchSmbSpec(srv, root.share, root.path, spec, found, 0);
+                        } else {
+                            err = "请进入具体文件夹后再搜索";
+                        }
+                    } catch (Throwable t) {
+                        err = t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
+                    }
+                    final String ferr = err;
+                    ui.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (isFinishing() || isDestroyed()) return;
+                            pane.applySearchResults(spec, found, ferr, onDone);
+                            if (pane == active) searchFoundRef = new ArrayList<FileItem>(found);
+                        }
+                    });
+                }
+            });
+        } catch (Throwable t) {
+            pane.applySearchResults(spec, foundEmpty(), "启动搜索失败：" + t.getMessage(), onDone);
+        }
+    }
+
+    private static List<FileItem> foundEmpty() {
+        return new ArrayList<FileItem>();
+    }
+
+    private static long createdTimeMillis(File f) {
+        try {
+            return java.nio.file.Files.readAttributes(f.toPath(), java.nio.file.attribute.BasicFileAttributes.class).creationTime().toMillis();
+        } catch (Throwable ignored) {
+            return f.lastModified();
+        }
+    }
+
+    private static String extOfName(String name) {
+        if (name == null) return "";
+        int dot = name.lastIndexOf('.');
+        return dot < 0 ? "" : name.substring(dot + 1).toLowerCase(Locale.ROOT);
+    }
+
+    private static boolean aiExcluded(String nameLower, SearchSpec s) {
+        if (s.excludeList == null) return false;
+        for (String tok : s.excludeList) {
+            if (tok == null || tok.isEmpty()) continue;
+            if (tok.startsWith(".")) {
+                if (nameLower.endsWith(tok)) return true;
+            } else if (nameLower.contains(tok) || nameLower.endsWith("." + tok)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean aiSpecMatches(String rawName, long size, boolean isDir, long mtime, SearchSpec s) {
+        String name = prettyName(rawName).toLowerCase(Locale.ROOT);
+        if (s.keywordLower != null && !s.keywordLower.isEmpty() && !name.contains(s.keywordLower)) return false;
+        if (s.minTime > 0 && mtime < s.minTime) return false;
+        if (s.maxTime > 0 && mtime > s.maxTime) return false;
+        if (s.minSize >= 0 || s.maxSize >= 0) {
+            if (isDir) return false;
+            if (s.minSize >= 0 && size < s.minSize) return false;
+            if (s.maxSize >= 0 && size > s.maxSize) return false;
+        }
+        if (s.extList != null && !s.extList.isEmpty()) {
+            if (isDir) return false;
+            String ext = extOfName(name);
+            return s.extList.contains(ext);
+        }
+        if (s.typeMask == TYPE_ALL) return true;
+        if (isDir) return (s.typeMask & TYPE_FOLDER) != 0;
+        String ext = extOfName(name);
+        int bit = 0;
+        if (ext.equals("jpg") || ext.equals("jpeg") || ext.equals("png") || ext.equals("gif") || ext.equals("webp")
+                || ext.equals("bmp") || ext.equals("heic") || ext.equals("heif") || ext.equals("tif") || ext.equals("tiff")) bit = TYPE_IMAGE;
+        else if (isSmbVideoName(name)) bit = TYPE_VIDEO;
+        else if (isAudioName(name)) bit = TYPE_AUDIO;
+        else if (FileItem.isDocName(name)) bit = TYPE_DOC;
+        else if (FileItem.isArchiveName(name) || ext.equals("iso") || ext.equals("jar")) bit = TYPE_ARCHIVE;
+        else if (ext.equals("apk") || ext.equals("apks") || ext.equals("xapk")) bit = TYPE_APK;
+        return bit != 0 && (s.typeMask & bit) != 0;
+    }
+
+    private void searchLocalSpec(File dir, SearchSpec spec, List<FileItem> out, int depth, int[] visited) {
+        if (depth > 24 || out.size() >= MAX_SEARCH_RESULTS || visited[0] >= 250000) return;
+        File[] arr;
+        try { arr = dir.listFiles(); } catch (Throwable t) { arr = null; }
+        if (arr == null) return;
+        for (File f : arr) {
+            if (out.size() >= MAX_SEARCH_RESULTS || visited[0] >= 250000) return;
+            visited[0]++;
+            String nm = f.getName();
+            if (nm == null) continue;
+            if (nm.startsWith(".") && !spec.includeHidden) continue;
+            String nl = nm.toLowerCase(Locale.ROOT);
+            if (aiExcluded(nl, spec)) continue;
+            boolean isDir = f.isDirectory();
+            long mtime = f.lastModified();
+            if (aiSpecMatches(nm, isDir ? 0 : f.length(), isDir, mtime, spec)) {
+                FileItem it = FileItem.local(f);
+                it.ctime = createdTimeMillis(f);
+                out.add(it);
+            }
+            if (isDir && spec.recursive) searchLocalSpec(f, spec, out, depth + 1, visited);
+        }
+    }
+
+    private void searchSmbSpec(SmbManager.Server s, String share, String rel, SearchSpec spec, List<FileItem> out, int depth) throws Exception {
+        if (depth > 6 || out.size() >= MAX_SEARCH_RESULTS) return;
+        List<FileItem> children = SmbManager.list(s, share, rel);
+        if (children == null) return;
+        for (FileItem f : children) {
+            if (out.size() >= MAX_SEARCH_RESULTS) return;
+            if (f == null || f.name == null) continue;
+            if (f.name.startsWith(".") && !spec.includeHidden) continue;
+            String nl = f.name.toLowerCase(Locale.ROOT);
+            if (aiExcluded(nl, spec)) continue;
+            if (aiSpecMatches(f.name, f.size, f.isDir, f.mtime, spec)) {
+                f.ctime = f.mtime;
+                out.add(f);
+            }
+            if (f.isDir && spec.recursive) searchSmbSpec(s, share, f.path, spec, out, depth + 1);
+        }
+    }
+
+    private void searchNetSpec(NetManager.Server s, String rel, SearchSpec spec, List<FileItem> out, int depth) throws Exception {
+        if (depth > 6 || out.size() >= MAX_SEARCH_RESULTS) return;
+        List<FileItem> children = NetManager.list(s, rel);
+        if (children == null) return;
+        for (FileItem f : children) {
+            if (out.size() >= MAX_SEARCH_RESULTS) return;
+            if (f == null || f.name == null) continue;
+            if (f.name.startsWith(".") && !spec.includeHidden) continue;
+            String nl = f.name.toLowerCase(Locale.ROOT);
+            if (aiExcluded(nl, spec)) continue;
+            if (aiSpecMatches(f.name, f.size, f.isDir, f.mtime, spec)) {
+                f.ctime = f.mtime;
+                out.add(f);
+            }
+            if (f.isDir && spec.recursive) searchNetSpec(s, f.path, spec, out, depth + 1);
+        }
+    }
+
+    /** 从搜索结果打开文件：媒体查看器/播放器使用本次搜索结果作为左右切换 / 播放列表 */
+    public void openItemFromSearch(Pane p, FileItem it) {
+        if (p == null || it == null) return;
+        List<FileItem> scope = p.adapter == null ? null : p.adapter.items;
+        searchMediaScope = scope == null ? new ArrayList<FileItem>() : new ArrayList<FileItem>(scope);
+        try {
+            openItem(p, it);
+        } finally {
+            searchMediaScope = null;
+        }
+    }
+
+    /** 搜索结果勾选后点「所在位置」：退出搜索，跳回文件所在目录并高亮选中 */
+    private void locateSelectedSearchResult(final Pane p, final FileItem f) {
+        if (p == null || f == null) return;
+        String parent = parentOf(f);
+        if (f.netProto > 0) {
+            p.revealInLocation(Location.netShare(f.netProto, f.serverId, f.share, parent), f);
+        } else if (f.isSmb) {
+            p.revealInLocation(Location.smbShare(f.serverId, f.share, parent), f);
+        } else {
+            p.revealInLocation(Location.local(parent), f);
+        }
+    }
+
     // ==================== 返回键 / 销毁 ====================
 
     @Override
     public void onBackPressed() {
+        if (searchModalOverlay != null) {
+            closeSearchModal();
+            return;
+        }
         if (propsOverlay != null) {
             closeProperties();
             return;

@@ -360,6 +360,8 @@ public class Ui {
         if (width > dp(act, 420)) width = dp(act, 420);
         overlay.addView(panel, new FrameLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
 
+        // 首次布局并完成高度封顶前保持不可见，避免先闪出一帧贴在屏幕底边、再跳回居中
+        overlay.setVisibility(View.INVISIBLE);
         // 内容过高时给滚动区封顶（屏幕 80%），避免面板顶出屏幕、下面的字段看不到
         panel.getViewTreeObserver().addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
             @Override
@@ -373,10 +375,12 @@ public class Ui {
                         ViewGroup.LayoutParams lp = sv.getLayoutParams();
                         lp.height = max;
                         sv.setLayoutParams(lp);
+                        // 等封顶后的第二次布局把面板真正居中，再显示
+                        return;
                     }
                 } catch (Throwable ignored) {
                 }
-                // 监听常驻：属性面板打开后异步补的编码信息会让内容再变高，需要重新封顶
+                if (overlay.getVisibility() != View.VISIBLE) overlay.setVisibility(View.VISIBLE);
             }
         });
         return overlay;

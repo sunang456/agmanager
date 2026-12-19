@@ -241,6 +241,32 @@ public class RootShell {
         return "'" + s.replace("'", "'\\''") + "'";
     }
 
+    /**
+     * 把 shell 原始报错（如 "sh: <stdin>[41]: cd: /config: Permission denied"）转换成用户能看懂的中文提示。
+     * who: "root" 或 "shizuku"
+     */
+    public static String friendlyFsError(String raw, String who) {
+        String s = raw == null ? "" : raw;
+        String low = s.toLowerCase(java.util.Locale.ROOT);
+        boolean shizuku = "shizuku".equals(who);
+        if (low.contains("permission denied") || low.contains("operation not permitted")
+                || low.contains("eacces") || low.contains("eperm")) {
+            if (shizuku) {
+                return "没有权限进入该目录：Shizuku 只有 ADB shell 权限，无法访问 /config 这类系统目录；请在「访问权限」中授权 Root 后再试";
+            }
+            return "没有权限进入该目录：当前 Root 会话被系统 SELinux 策略限制，无法读取该目录";
+        }
+        if (low.contains("no such file or directory")) return "目录不存在或已被删除";
+        if (low.contains("not a directory")) return "这不是一个文件夹";
+        if (low.contains("stale file handle") || low.contains("i/o error")) return "读取该目录失败：文件系统返回 I/O 错误";
+        String one = s.replace('\n', ' ').replace('\r', ' ').trim();
+        one = one.replaceAll("sh\\s*:\\s*<stdin>\\[\\d+\\]\\s*:\\s*", "");
+        one = one.replaceAll("sh\\s*:\\s*", "");
+        if (one.isEmpty()) one = "没有读取权限";
+        if (one.length() > 120) one = one.substring(0, 120) + "…";
+        return one;
+    }
+
     /** 用 Root 权限列出受限目录（stat 输出：类型、大小、修改时间、文件名） */
     public static List<FileItem> listDir(String path) throws java.io.IOException {
         if (!isGranted()) throw new java.io.IOException("尚未获取临时 Root");
@@ -292,9 +318,7 @@ public class RootShell {
             out.add(it);
         }
         if (!any && !r.ok()) {
-            String one = r.output.replace('\n', ' ').replace('\r', ' ').trim();
-            if (one.length() > 120) one = one.substring(0, 120) + "…";
-            throw new java.io.IOException(one.isEmpty() ? "没有读取权限" : one);
+            throw new java.io.IOException(friendlyFsError(r.output, "root"));
         }
         return out;
     }

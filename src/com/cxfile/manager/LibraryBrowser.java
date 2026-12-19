@@ -69,6 +69,10 @@ public class LibraryBrowser {
     private GridView gridView;
     private ListView listView;
     private TextView emptyView;
+    private LinearLayout selectionBar;
+    private TextView selCountView;
+    private TextView selPropsBtn;
+    private TextView selLocateBtn;
     private LibraryAdapter adapter;
 
     private boolean scanning = false;
@@ -394,7 +398,90 @@ public class LibraryBrowser {
         body.addView(emptyView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
 
         page.addView(body, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // 勾选操作栏：长按条目勾选后出现，可看属性 / 所在位置 / 全选 / 取消
+        selectionBar = new LinearLayout(act);
+        selectionBar.setOrientation(LinearLayout.HORIZONTAL);
+        selectionBar.setGravity(Gravity.CENTER_VERTICAL);
+        selectionBar.setBackgroundColor(Ui.COLOR_BOTTOM_BG);
+        selectionBar.setPadding(Ui.dp(act, 8), Ui.dp(act, 6), Ui.dp(act, 8), Ui.dp(act, 6));
+        selectionBar.setVisibility(View.GONE);
+        View selLine = new View(act);
+        selLine.setBackgroundColor(Ui.COLOR_DIVIDER);
+
+        selCountView = new TextView(act);
+        selCountView.setTextSize(11.5f);
+        selCountView.setTypeface(Typeface.DEFAULT_BOLD);
+        selCountView.setTextColor(Ui.COLOR_TEXT);
+        selCountView.setSingleLine(true);
+        selCountView.setText("已选 0 项");
+        selectionBar.addView(selCountView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        selPropsBtn = makeSelButton("属性", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                List<FileItem> sel = adapter.selectedItems();
+                if (sel.size() != 1) {
+                    Ui.toast(act, "请只勾选 1 个文件后再查看属性");
+                    return;
+                }
+                act.showProperties(sel.get(0));
+            }
+        });
+        selLocateBtn = makeSelButton("所在位置", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                List<FileItem> sel = adapter.selectedItems();
+                if (sel.size() != 1) {
+                    Ui.toast(act, "请只勾选 1 个文件后再定位所在位置");
+                    return;
+                }
+                FileItem target = sel.get(0);
+                adapter.clearSelection();
+                act.locateLibraryFile(target);
+            }
+        });
+        TextView selAllBtn = makeSelButton("全选", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                adapter.selectAll();
+            }
+        });
+        TextView selCancelBtn = makeSelButton("取消", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                adapter.clearSelection();
+            }
+        });
+        selectionBar.addView(selPropsBtn);
+        selectionBar.addView(selLocateBtn);
+        selectionBar.addView(selAllBtn);
+        selectionBar.addView(selCancelBtn);
+
+        LinearLayout selWrap = new LinearLayout(act);
+        selWrap.setOrientation(LinearLayout.VERTICAL);
+        selWrap.addView(selLine, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(act, 1)));
+        selWrap.addView(selectionBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        page.addView(selWrap, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return page;
+    }
+
+    private TextView makeSelButton(String label, View.OnClickListener click) {
+        TextView b = new TextView(act);
+        b.setText(label);
+        b.setTextSize(11.5f);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setTextColor(Ui.COLOR_TEXT);
+        b.setGravity(Gravity.CENTER);
+        b.setSingleLine(true);
+        b.setPadding(Ui.dp(act, 8), Ui.dp(act, 6), Ui.dp(act, 8), Ui.dp(act, 6));
+        b.setBackground(Ui.roundBg(Ui.dark ? 0xFF1E2126 : 0xFFFFFFFF, Ui.COLOR_DIVIDER, 0, act));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = Ui.dp(act, 4);
+        b.setLayoutParams(lp);
+        b.setClickable(true);
+        b.setOnClickListener(click);
+        return b;
     }
 
     private TextView addBigStat(LinearLayout row, String label) {
@@ -425,6 +512,7 @@ public class LibraryBrowser {
     // ==================== 页面切换 ====================
 
     public void openHome(boolean rescan) {
+        if (adapter != null) adapter.clearSelection();
         currentCat = -1;
         resultView.setVisibility(View.GONE);
         homeView.setVisibility(View.VISIBLE);
@@ -434,6 +522,10 @@ public class LibraryBrowser {
 
     public boolean handleBack() {
         if (currentCat >= 0) {
+            if (adapter != null && adapter.selecting) {
+                adapter.clearSelection();
+                return true;
+            }
             openHome(false);
             return true;
         }
@@ -443,6 +535,7 @@ public class LibraryBrowser {
     private void showCategory(int cat) {
         if (cat < 0 || cat >= CAT_COUNT) return;
         currentCat = cat;
+        if (adapter != null) adapter.clearSelection();
         homeView.setVisibility(View.GONE);
         resultView.setVisibility(View.VISIBLE);
         resultTitle.setText(CAT_NAMES[cat]);
@@ -508,6 +601,19 @@ public class LibraryBrowser {
 
     public void refreshDisplay() {
         if (adapter != null) adapter.notifyDataSetChanged();
+    }
+
+    /** 适配器勾选状态变化后刷新勾选栏 */
+    private void updateSelectionBar() {
+        if (selectionBar == null || adapter == null) return;
+        boolean show = currentCat >= 0 && adapter.selecting;
+        selectionBar.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (!show) return;
+        int n = adapter.selected.size();
+        selCountView.setText("已选 " + n + " 项");
+        float alpha = n == 1 ? 1f : 0.4f;
+        selPropsBtn.setAlpha(alpha);
+        selLocateBtn.setAlpha(alpha);
     }
 
     public boolean isScanning() {
@@ -756,10 +862,72 @@ public class LibraryBrowser {
     private class LibraryAdapter extends BaseAdapter {
         private List<FileItem> items = new ArrayList<FileItem>();
         private boolean grid = false;
+        final Set<String> selected = new LinkedHashSet<String>();
+        boolean selecting = false;
 
         void setItems(List<FileItem> list) {
             items = list == null ? new ArrayList<FileItem>() : list;
+            // 只保留仍在当前列表里的勾选项（切换视图模式时保持勾选，重新扫描/换分类时清掉失效项）
+            Set<String> keep = new HashSet<String>();
+            for (FileItem it : items) {
+                if (it != null && selected.contains(it.key())) keep.add(it.key());
+            }
+            selected.clear();
+            selected.addAll(keep);
+            selecting = !selected.isEmpty();
             notifyDataSetChanged();
+            updateSelectionBar();
+        }
+
+        void toggleSelect(FileItem it) {
+            if (it == null) return;
+            boolean was = selecting;
+            if (selected.contains(it.key())) selected.remove(it.key());
+            else selected.add(it.key());
+            selecting = !selected.isEmpty();
+            notifyDataSetChanged();
+            updateSelectionBar();
+            if (!was && selecting) Ui.toast(act, "已勾选 1 项：可继续点选多项，或用下方「属性」「所在位置」");
+        }
+
+        /** 点条目右侧勾选框：未勾选时直接勾上该项，已在勾选时切换 */
+        void clickCheck(FileItem it) {
+            if (it == null) return;
+            if (!selecting) {
+                selecting = true;
+                selected.add(it.key());
+                notifyDataSetChanged();
+                updateSelectionBar();
+                Ui.toast(act, "已勾选 1 项：可继续点选多项，或用下方「属性」「所在位置」");
+            } else {
+                toggleSelect(it);
+            }
+        }
+
+        void selectAll() {
+            selecting = true;
+            selected.clear();
+            for (FileItem it : items) {
+                if (it != null) selected.add(it.key());
+            }
+            notifyDataSetChanged();
+            updateSelectionBar();
+        }
+
+        void clearSelection() {
+            if (selected.isEmpty() && !selecting) return;
+            selected.clear();
+            selecting = false;
+            notifyDataSetChanged();
+            updateSelectionBar();
+        }
+
+        List<FileItem> selectedItems() {
+            List<FileItem> out = new ArrayList<FileItem>();
+            for (FileItem it : items) {
+                if (it != null && selected.contains(it.key())) out.add(it);
+            }
+            return out;
         }
 
         void setGrid(boolean g) {
@@ -823,17 +991,36 @@ public class LibraryBrowser {
                 }
                 h.info.setText(sb.toString());
             }
-            if (grid) {
+            boolean isSel = selected.contains(it.key());
+            if (isSel) {
+                h.root.setBackground(Ui.roundBg(Ui.COLOR_SELECT, Ui.COLOR_PRIMARY, 0, act));
+            } else if (grid) {
                 h.root.setBackground(Ui.roundBg(Ui.COLOR_BG, Ui.COLOR_DIVIDER, 0, act));
             } else {
                 h.root.setBackgroundColor(position % 2 == 0 ? Ui.COLOR_BG : Ui.COLOR_ROW_ALT);
+            }
+            if (h.check != null) {
+                h.check.setText(isSel ? "✓" : "");
+                h.check.setBackground(Ui.checkBoxBg(act, isSel));
+                h.check.setTag(it);
             }
             bindThumb(h, it);
             h.root.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
+                    if (selecting || selected.contains(it.key())) {
+                        toggleSelect(it);
+                        return;
+                    }
                     List<FileItem> snap = new ArrayList<FileItem>(items);
                     act.openLibraryFile(snap, it);
+                }
+            });
+            h.root.setOnLongClickListener(new View.OnLongClickListener() {
+                @Override
+                public boolean onLongClick(View v) {
+                    toggleSelect(it);
+                    return true;
                 }
             });
             return h.root;
@@ -928,22 +1115,45 @@ public class LibraryBrowser {
             textBox.addView(info);
             row.addView(textBox);
 
+            TextView check = new TextView(act);
+            check.setTextSize(11.5f);
+            check.setTypeface(Typeface.DEFAULT_BOLD);
+            check.setTextColor(0xFFFFFFFF);
+            check.setGravity(Gravity.CENTER);
+            int cbSize = Ui.dp(act, 18);
+            LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(cbSize, cbSize);
+            cp.leftMargin = Ui.dp(act, 4);
+            cp.rightMargin = Ui.dp(act, 2);
+            check.setLayoutParams(cp);
+            check.setClickable(true);
+            check.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    Object tag = v.getTag();
+                    if (tag instanceof FileItem) clickCheck((FileItem) tag);
+                }
+            });
+            row.addView(check);
+
             h.root = row;
             h.thumb = thumb;
             h.icon = icon;
             h.name = name;
             h.info = info;
+            h.check = check;
             return h;
         }
 
         private Holder buildGrid() {
             Holder h = new Holder();
             h.isGrid = true;
+            FrameLayout root = new FrameLayout(act);
+            root.setLayoutParams(new AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             LinearLayout col = new LinearLayout(act);
             col.setOrientation(LinearLayout.VERTICAL);
             col.setGravity(Gravity.CENTER_HORIZONTAL);
             col.setPadding(Ui.dp(act, 3), Ui.dp(act, 5), Ui.dp(act, 3), Ui.dp(act, 5));
-            col.setLayoutParams(new AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            root.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
             FrameLayout thumbBox = new FrameLayout(act);
             int boxSize = Ui.dp(act, 58);
@@ -976,11 +1186,31 @@ public class LibraryBrowser {
             info.setEllipsize(TextUtils.TruncateAt.END);
             col.addView(info, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-            h.root = col;
+            TextView check = new TextView(act);
+            check.setTextSize(10f);
+            check.setTypeface(Typeface.DEFAULT_BOLD);
+            check.setTextColor(0xFFFFFFFF);
+            check.setGravity(Gravity.CENTER);
+            int cbSize = Ui.dp(act, 16);
+            FrameLayout.LayoutParams cp = new FrameLayout.LayoutParams(cbSize, cbSize, Gravity.TOP | Gravity.END);
+            cp.topMargin = Ui.dp(act, 4);
+            cp.rightMargin = Ui.dp(act, 4);
+            root.addView(check, cp);
+            check.setClickable(true);
+            check.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    Object tag = v.getTag();
+                    if (tag instanceof FileItem) clickCheck((FileItem) tag);
+                }
+            });
+
+            h.root = root;
             h.thumb = thumb;
             h.icon = icon;
             h.name = name;
             h.info = info;
+            h.check = check;
             return h;
         }
     }
@@ -992,5 +1222,6 @@ public class LibraryBrowser {
         TextView icon;
         TextView name;
         TextView info;
+        TextView check;
     }
 }

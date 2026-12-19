@@ -104,6 +104,12 @@ public class MainActivity extends Activity implements Pane.Host {
     private static final String SUB_SCAN = "scan";
     private static final String SUB_THEME = "theme";
     private static final String SUB_ABOUT = "about";
+    /** 项目原地址与 Release 最新版本查询接口（GitHub） */
+    private static final String REPO_URL = "https://github.com/sunang456/agmanager";
+    private static final String RELEASES_API = "https://api.github.com/repos/sunang456/agmanager/releases/latest";
+    private TextView aboutUpdateStatus;
+    private LinearLayout aboutUpdateActions;
+    private boolean aboutChecking = false;
     private static final String SUB_SEARCH = "search";
     private static final String SUB_BOOKMARK = "bookmark";
     private static final String SUB_JUMP = "jump";
@@ -912,6 +918,15 @@ public class MainActivity extends Activity implements Pane.Host {
         if (topPath != null) topPath.setText("资源库");
         updateTopLoading();
         library.openHome(true);
+    }
+
+    /** 资源库长按勾选后点「所在位置」：退出资源库，切到该文件所在目录并滚动高亮它 */
+    public void locateLibraryFile(FileItem f) {
+        if (f == null || f.path == null) return;
+        File parent = new File(f.path).getParentFile();
+        String dir = parent == null ? "/" : parent.getAbsolutePath();
+        exitLibrary();
+        if (active != null) active.revealInLocation(Location.local(dir), f);
     }
 
     /** 退出资源库，回到文件窗格 */
@@ -1874,7 +1889,7 @@ public class MainActivity extends Activity implements Pane.Host {
                 openPermissionSub(false);
             }
         });
-        addDrawerItem(content, "关于 / 使用说明  ›", false, new View.OnClickListener() {
+        addDrawerItem(content, "关于 / 使用说明（v" + appVersionName() + "）  ›", false, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 openAboutSub();
@@ -3134,27 +3149,369 @@ public class MainActivity extends Activity implements Pane.Host {
     }
 
     private void fillAboutPanel(final LinearLayout panel) {
-        addSubHeader(panel, "关于 / 使用说明", "AG管理器", new Runnable() {
+        aboutUpdateStatus = null;
+        aboutUpdateActions = null;
+        addSubHeader(panel, "关于 / 使用说明", "AG管理器 v" + appVersionName(), new Runnable() {
             @Override
             public void run() {
                 hideRightSub();
             }
         });
         ScrollView sv = new ScrollView(this);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(Ui.dp(this, 10), Ui.dp(this, 4), Ui.dp(this, 10), Ui.dp(this, 22));
+        sv.addView(content, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        panel.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        addDrawerSection(content, "版本与更新");
+        LinearLayout verBox = new LinearLayout(this);
+        verBox.setOrientation(LinearLayout.VERTICAL);
+        verBox.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12));
+        verBox.setBackground(Ui.roundBg(Ui.COLOR_CARD_BG, Ui.COLOR_CARD_BORDER, 0, this));
+        TextView verMain = new TextView(this);
+        verMain.setText("当前版本  v" + appVersionName());
+        verMain.setTextSize(16f);
+        verMain.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        verMain.setTextColor(Ui.COLOR_TEXT);
+        verBox.addView(verMain);
+        TextView verSub = new TextView(this);
+        verSub.setText("versionCode " + appVersionCode() + " · 包名 " + getPackageName() + " · The Unlicense");
+        verSub.setTextSize(10.5f);
+        verSub.setTextColor(Ui.COLOR_SUB);
+        verSub.setPadding(0, Ui.dp(this, 4), 0, 0);
+        verBox.addView(verSub);
+        LinearLayout.LayoutParams vblp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        vblp.topMargin = Ui.dp(this, 5);
+        content.addView(verBox, vblp);
+
+        addDrawerItem(content, "检查更新（查询 GitHub 最新 Release）", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                checkForUpdates();
+            }
+        });
+        TextView status = new TextView(this);
+        status.setText("点击「检查更新」会联网查询 GitHub 上 sunang456/agmanager 的最新 Release；\n如果最新版本号大于当前版本，会在这里显示可更新的版本和下载按钮。");
+        status.setTextSize(11.5f);
+        status.setTextColor(Ui.COLOR_SUB);
+        status.setLineSpacing(Ui.dp(this, 2), 1f);
+        status.setPadding(Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 4));
+        content.addView(status, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        aboutUpdateStatus = status;
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.VERTICAL);
+        actions.setVisibility(View.GONE);
+        content.addView(actions, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        aboutUpdateActions = actions;
+
+        addDrawerSection(content, "项目原地址");
+        TextView repo = new TextView(this);
+        repo.setText("项目原地址（GitHub）  ›");
+        repo.setTextSize(13.5f);
+        repo.setTextColor(Ui.COLOR_TEXT);
+        repo.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12));
+        repo.setBackground(Ui.roundBg(0x00000000, 0x33FFFFFF, 9, this));
+        repo.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openExternalUrl(REPO_URL);
+            }
+        });
+        repo.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override
+            public boolean onLongClick(View v) {
+                copyRepoUrl();
+                return true;
+            }
+        });
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.topMargin = Ui.dp(this, 3);
+        content.addView(repo, rlp);
+        TextView repoUrl = new TextView(this);
+        repoUrl.setText(REPO_URL + "\n点一下用浏览器打开，长按复制地址");
+        repoUrl.setTextSize(10.5f);
+        repoUrl.setTextColor(Ui.COLOR_SUB);
+        repoUrl.setLineSpacing(Ui.dp(this, 2), 1f);
+        repoUrl.setPadding(Ui.dp(this, 14), Ui.dp(this, 2), Ui.dp(this, 14), Ui.dp(this, 8));
+        repoUrl.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openExternalUrl(REPO_URL);
+            }
+        });
+        repoUrl.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override
+            public boolean onLongClick(View v) {
+                copyRepoUrl();
+                return true;
+            }
+        });
+        content.addView(repoUrl, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        addDrawerSection(content, "使用说明");
         TextView tv = new TextView(this);
         tv.setText(aboutMessage());
         tv.setTextSize(12f);
         tv.setTextColor(Ui.COLOR_TEXT);
         tv.setLineSpacing(Ui.dp(this, 3), 1f);
-        tv.setPadding(Ui.dp(this, 14), Ui.dp(this, 10), Ui.dp(this, 14), Ui.dp(this, 22));
+        tv.setPadding(Ui.dp(this, 6), Ui.dp(this, 6), Ui.dp(this, 6), Ui.dp(this, 16));
         tv.setTextIsSelectable(true);
-        sv.addView(tv, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        panel.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        content.addView(tv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    private String appVersionName() {
+        try {
+            android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return pi.versionName == null ? "?" : pi.versionName;
+        } catch (Throwable t) {
+            return "?";
+        }
+    }
+
+    private long appVersionCode() {
+        try {
+            android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return Build.VERSION.SDK_INT >= 28 ? pi.getLongVersionCode() : pi.versionCode;
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    /** GitHub Release 信息（检查更新使用） */
+    private static class UpdateInfo {
+        String tag = "";
+        String version = "";
+        String htmlUrl = "";
+        String apkUrl = "";
+        String apkName = "";
+        long apkSize = 0;
+        String publishedAt = "";
+    }
+
+    private static int[] parseVersionParts(String v) {
+        if (v == null) return new int[]{0};
+        String t = v.trim();
+        while (t.startsWith("v") || t.startsWith("V")) t = t.substring(1);
+        java.util.ArrayList<Integer> nums = new java.util.ArrayList<>();
+        int i = 0;
+        while (i < t.length()) {
+            char c = t.charAt(i);
+            if (c >= '0' && c <= '9') {
+                int j = i;
+                while (j < t.length() && t.charAt(j) >= '0' && t.charAt(j) <= '9') j++;
+                try {
+                    nums.add(Integer.parseInt(t.substring(i, j)));
+                } catch (Throwable ignored) {
+                    nums.add(0);
+                }
+                i = j;
+            } else {
+                i++;
+            }
+        }
+        if (nums.isEmpty()) return new int[]{0};
+        int[] r = new int[nums.size()];
+        for (int k = 0; k < r.length; k++) r[k] = nums.get(k);
+        return r;
+    }
+
+    /** 比较版本号：a > b 返回 1，a < b 返回 -1，相同返回 0 */
+    private static int compareVersions(String a, String b) {
+        int[] pa = parseVersionParts(a);
+        int[] pb = parseVersionParts(b);
+        int n = Math.max(pa.length, pb.length);
+        for (int i = 0; i < n; i++) {
+            int x = i < pa.length ? pa[i] : 0;
+            int y = i < pb.length ? pb[i] : 0;
+            if (x != y) return x < y ? -1 : 1;
+        }
+        return 0;
+    }
+
+    private UpdateInfo fetchLatestRelease() throws Exception {
+        java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(RELEASES_API).openConnection();
+        conn.setConnectTimeout(12000);
+        conn.setReadTimeout(15000);
+        conn.setInstanceFollowRedirects(true);
+        conn.setRequestProperty("Accept", "application/vnd.github+json");
+        conn.setRequestProperty("User-Agent", "AGManager/" + appVersionName());
+        int code = conn.getResponseCode();
+        InputStream in = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+        StringBuilder sb = new StringBuilder();
+        if (in != null) {
+            java.io.BufferedReader br = new java.io.BufferedReader(new java.io.InputStreamReader(in, "UTF-8"));
+            char[] buf = new char[4096];
+            int n;
+            while ((n = br.read(buf)) > 0) sb.append(buf, 0, n);
+            br.close();
+        }
+        try { conn.disconnect(); } catch (Throwable ignored) {}
+        if (code >= 400) throw new IOException("GitHub 返回 HTTP " + code);
+        org.json.JSONObject o = new org.json.JSONObject(sb.toString());
+        UpdateInfo info = new UpdateInfo();
+        info.tag = o.optString("tag_name", "");
+        info.version = (info.tag.startsWith("v") || info.tag.startsWith("V")) ? info.tag.substring(1) : info.tag;
+        info.htmlUrl = o.optString("html_url", REPO_URL + "/releases/latest");
+        info.publishedAt = o.optString("published_at", "");
+        org.json.JSONArray assets = o.optJSONArray("assets");
+        if (assets != null) {
+            for (int i = 0; i < assets.length(); i++) {
+                org.json.JSONObject a = assets.optJSONObject(i);
+                if (a == null) continue;
+                String name = a.optString("name", "");
+                String url = a.optString("browser_download_url", "");
+                if (name.toLowerCase(Locale.ROOT).endsWith(".apk") && !url.isEmpty()) {
+                    info.apkName = name;
+                    info.apkUrl = url;
+                    info.apkSize = a.optLong("size", 0);
+                    break;
+                }
+            }
+        }
+        return info;
+    }
+
+    private void checkForUpdates() {
+        if (aboutChecking) {
+            Ui.toast(this, "正在检查更新…");
+            return;
+        }
+        if (aboutUpdateStatus == null) return;
+        aboutChecking = true;
+        if (aboutUpdateActions != null) {
+            aboutUpdateActions.removeAllViews();
+            aboutUpdateActions.setVisibility(View.GONE);
+        }
+        aboutUpdateStatus.setTextColor(Ui.COLOR_SUB);
+        aboutUpdateStatus.setText("正在检查更新：查询 GitHub 最新 Release…");
+        bg.execute(new Runnable() {
+            @Override
+            public void run() {
+                UpdateInfo info = null;
+                String err = null;
+                try {
+                    info = fetchLatestRelease();
+                } catch (Throwable t) {
+                    String m = t.getMessage();
+                    if (t instanceof java.net.UnknownHostException) m = "网络不可用或无法连接 GitHub";
+                    else if (t instanceof java.net.SocketTimeoutException) m = "连接 GitHub 超时";
+                    else if (m == null || m.isEmpty()) m = t.getClass().getSimpleName();
+                    err = m;
+                }
+                final UpdateInfo fi = info;
+                final String fe = err;
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        aboutChecking = false;
+                        final TextView st = aboutUpdateStatus;
+                        final LinearLayout act = aboutUpdateActions;
+                        if (st == null || act == null) return;
+                        if (fe != null) {
+                            st.setTextColor(Ui.COLOR_SUB);
+                            st.setText("检查更新失败：" + fe + "\n请检查网络后重试，或点下方项目地址到网页查看最新版本。");
+                            return;
+                        }
+                        if (fi == null || fi.version == null || fi.version.isEmpty()) {
+                            st.setTextColor(Ui.COLOR_SUB);
+                            st.setText("检查更新失败：GitHub 返回的内容里没有版本号。");
+                            return;
+                        }
+                        final String cur = appVersionName();
+                        int cmp = compareVersions(cur, fi.version);
+                        if (cmp < 0) {
+                            st.setTextColor(Ui.COLOR_PRIMARY);
+                            StringBuilder msg = new StringBuilder();
+                            msg.append("发现新版本  v").append(fi.version).append("（当前 v").append(cur).append("）");
+                            if (fi.publishedAt != null && !fi.publishedAt.isEmpty()) {
+                                String d = fi.publishedAt.replace("T", " ");
+                                if (d.endsWith("Z")) d = d.substring(0, d.length() - 1);
+                                msg.append("\n发布时间：").append(d).append(" UTC");
+                            }
+                            if (fi.apkUrl != null && !fi.apkUrl.isEmpty()) msg.append("\n可更新：点下方按钮下载 APK，下载完成后直接安装覆盖。");
+                            else msg.append("\n该 Release 没有附带 APK 文件，可点下方「查看发布页面」手动下载。");
+                            st.setText(msg.toString());
+                            act.removeAllViews();
+                            act.setVisibility(View.VISIBLE);
+                            if (fi.apkUrl != null && !fi.apkUrl.isEmpty()) {
+                                String size = fi.apkSize > 0 ? " · " + Ui.fmtSize(fi.apkSize) : "";
+                                final String apkName = (fi.apkName != null && !fi.apkName.isEmpty()) ? fi.apkName : ("AGManager-v" + fi.version + ".apk");
+                                TextView dl = makeAboutButton("可更新：立即下载 v" + fi.version + "（APK" + size + "）", true, new View.OnClickListener() {
+                                    @Override
+                                    public void onClick(View v) {
+                                        DownloadUtil.downloadWithDialog(MainActivity.this, fi.apkUrl, apkName);
+                                    }
+                                });
+                                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                                lp.topMargin = Ui.dp(MainActivity.this, 6);
+                                act.addView(dl, lp);
+                            }
+                            TextView rel = makeAboutButton("查看发布页面 / 更新说明  ›", false, new View.OnClickListener() {
+                                @Override
+                                public void onClick(View v) {
+                                    openExternalUrl(fi.htmlUrl);
+                                }
+                            });
+                            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                            rlp.topMargin = Ui.dp(MainActivity.this, 5);
+                            act.addView(rel, rlp);
+                        } else {
+                            st.setTextColor(Ui.COLOR_SUB);
+                            st.setText("已是最新版本（v" + cur + "），GitHub 最新版本为 v" + fi.version + "。");
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private TextView makeAboutButton(String text, boolean primary, View.OnClickListener click) {
+        TextView v = new TextView(this);
+        v.setText(text);
+        v.setTextSize(13f);
+        v.setSingleLine(true);
+        v.setEllipsize(TextUtils.TruncateAt.END);
+        v.setGravity(Gravity.CENTER_VERTICAL);
+        v.setPadding(Ui.dp(this, 14), Ui.dp(this, 11), Ui.dp(this, 12), Ui.dp(this, 11));
+        if (primary) {
+            int fill = Ui.dark ? Ui.darken(Ui.COLOR_PRIMARY, 0.22f) : Ui.COLOR_PRIMARY;
+            v.setTextColor(0xFFFFFFFF);
+            v.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            v.setBackground(Ui.roundBg(fill, 0, 0, this));
+        } else {
+            v.setTextColor(Ui.COLOR_PRIMARY);
+            v.setBackground(Ui.roundBg(Ui.COLOR_SELECT, Ui.COLOR_PRIMARY, 0, this));
+        }
+        v.setClickable(true);
+        v.setOnClickListener(click);
+        return v;
+    }
+
+    private void openExternalUrl(String url) {
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Throwable t) {
+            copyRepoUrl();
+            Ui.toast(this, "没有可用浏览器，项目地址已复制到剪贴板");
+        }
+    }
+
+    private void copyRepoUrl() {
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            cm.setPrimaryClip(ClipData.newPlainText("AGManager 项目地址", REPO_URL));
+            Ui.toast(this, "已复制项目地址：" + REPO_URL);
+        } catch (Throwable t) {
+            Ui.toast(this, "复制失败");
+        }
     }
 
     private String aboutMessage() {
-        return "AG管理器\n\n"
-                + "· 双窗格：竖屏、横屏都是左右两栏；点哪个窗格，底部操作就作用于哪个窗格\n"
+        return "· 双窗格：竖屏、横屏都是左右两栏；点哪个窗格，底部操作就作用于哪个窗格\n"
                 + "· 左上角三条横杠打开「文件位置」面板：内部存储、图片、相册/相机、下载、文档、音乐、视频、应用数据、根目录与网络快捷入口；访问权限统一放在右上角「更多选项」中\n"
                 + "· 右上角「更多选项」：视图模式、显示图片 / 视频缩略图、显示文件大小、显示系统隐藏文件、开屏默认显示；可直接「将当前路径新增为书签」「记录当前路径为开屏路径」；点「书签文件夹 / 排序 / 网络位置 / 配色 / 权限设置 / 关于」会从右侧再次滑出二级面板\n"
                 + "· 二级面板左上角「‹」返回一级菜单，右上角「×」关闭全部面板；按系统返回键也会先退回上一级\n"
@@ -5439,7 +5796,7 @@ public class MainActivity extends Activity implements Pane.Host {
     /** 当前打开的「属性」直角面板覆盖层（同一时刻只允许一个） */
     private View propsOverlay = null;
 
-    private void showProperties(final FileItem it) {
+    public void showProperties(final FileItem it) {
         if (it == null) return;
         closeProperties();
         List<String[]> rows = new ArrayList<>();

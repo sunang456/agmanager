@@ -83,18 +83,25 @@ public class AppIconLoader {
         if (it == null || !it.isDir || it.isSmb || it.netProto > 0 || it.path == null) return null;
         String rest = null;
         String p = it.path;
+        while (p.length() > 1 && p.endsWith("/")) p = p.substring(0, p.length() - 1);
         if (p.startsWith("/storage/emulated/0/Android/data/")) {
             rest = p.substring("/storage/emulated/0/Android/data/".length());
         } else if (p.startsWith("/storage/emulated/0/Android/obb/")) {
             rest = p.substring("/storage/emulated/0/Android/obb/".length());
+        } else if (p.startsWith("/sdcard/Android/data/")) {
+            rest = p.substring("/sdcard/Android/data/".length());
+        } else if (p.startsWith("/sdcard/Android/obb/")) {
+            rest = p.substring("/sdcard/Android/obb/".length());
         } else if (p.startsWith("/data/data/")) {
             rest = p.substring("/data/data/".length());
         } else if (p.startsWith("/data/user/0/")) {
             rest = p.substring("/data/user/0/".length());
         }
         if (rest == null) return null;
-        int slash = rest.indexOf('/');
-        String pkg = slash >= 0 ? rest.substring(0, slash) : rest;
+        // 只有 Android/data/<包名> 这一层「应用目录本身」才显示应用图标；
+        // 应用目录里面的子目录 / 文件（files、cache、xxx.apk、xxx.jpg 等）继续按各自文件类型显示图标，避免混淆
+        if (rest.indexOf('/') >= 0) return null;
+        String pkg = rest;
         if (pkg.isEmpty() || pkg.indexOf('.') < 0) return null;
         return pkg;
     }

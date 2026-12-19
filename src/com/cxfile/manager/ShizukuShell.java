@@ -225,8 +225,7 @@ public class ShizukuShell {
             out.add(it);
         }
         if (!any && !r.ok()) {
-            String one = oneLine(r.output, "没有读取权限");
-            throw new java.io.IOException(one);
+            throw new java.io.IOException(RootShell.friendlyFsError(r.output, "shizuku"));
         }
         return out;
     }

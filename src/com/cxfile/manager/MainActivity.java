@@ -2776,23 +2776,7 @@ public class MainActivity extends Activity implements Pane.Host {
                     for (FileItem it : p.adapter.selectedItems()) only.add(it.path);
                     if (only.isEmpty()) return;
                 }
-                runTask("正在解压", true, "已解压到 " + dest.getAbsolutePath(), new Task() {
-                    @Override
-                    public String run(ZipUtil.Progress prog) {
-                        try {
-                            if (only == null) return ZipUtil.extract(arc, dest, prog);
-                            return ZipUtil.extractSelected(arc, dest, only, prog);
-                        } catch (Throwable t) {
-                            String m = t.getMessage();
-                            return "解压失败: " + (m == null ? t.getClass().getSimpleName() : m);
-                        }
-                    }
-                }, new Runnable() {
-                    @Override
-                    public void run() {
-                        reloadPanes();
-                    }
-                });
+                extractPaneArchiveWithPassword(p, arc, dest, only, null);
             }
         });
     }
@@ -3583,7 +3567,7 @@ public class MainActivity extends Activity implements Pane.Host {
             + "- **复制 / 移动 / 重命名 / 删除**：勾选后在底部批量操作执行；本地删除会先移入回收站。\n"
             + "- **回收站**：左上角 ☰ → 回收站，可恢复、永久删除、清空，并可设置保留天数（1–3650 天）。\n"
             + "- **属性**：勾选单个文件后，右上角 ⋮ → 属性（或资源库底部「属性」），可查看路径、大小、修改 / 创建时间、来源、读写权限与隐藏属性，并解析视频 / 音频编码、图像分辨率、PDF 页数、文本编码等格式详情。\n"
-            + "- **批量改名 / 更改扩展名**：在勾选后的批量菜单中操作，支持查找替换、前后缀、新扩展名与实时预览；底部勾选「清理压缩包/分卷扩展名干扰词」可自动把 .7z.0删掉01 这类分卷名恢复为 .7z.001，支持一次处理多个不同分卷。\n"
+            + "- **批量改名 / 更改扩展名**：在勾选后的批量菜单中操作，支持查找替换、前后缀、新扩展名与实时预览；「删除干扰词」会直接在完整文件名（含扩展名）中删除填写的词（如填 删掉,干扰 可把 .7z.0删掉01 恢复为 .7z.001），支持一次处理多个不同分卷。加密 7z/RAR 解压或预览时会弹窗要求输入密码。\n"
             + "## 四、搜索\n"
             + "- 点击右上角放大镜（⋮ 旁）打开居中的直角搜索弹窗。\n"
             + "- 默认只保留：**关键词** + **文件类型单选**（全部 / 图片 / 视频 / 音频 / 文档 / 压缩包 / 安装包 / 文件夹），以及最下方「递归搜索子文件夹」「包含隐藏文件」两个勾选项。\n"
@@ -5659,15 +5643,63 @@ public class MainActivity extends Activity implements Pane.Host {
     }
 
     private void renameDialog(final FileItem it) {
-        inputDialog("重命名", it.name, new OnInput() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(Ui.dp(this, 18), Ui.dp(this, 6), Ui.dp(this, 18), Ui.dp(this, 6));
+        TextView tip = new TextView(this);
+        tip.setText("原名称：" + it.name);
+        tip.setTextSize(12f);
+        tip.setTextColor(Ui.COLOR_SUB);
+        tip.setLineSpacing(Ui.dp(this, 2), 1f);
+        tip.setPadding(Ui.dp(this, 2), Ui.dp(this, 4), Ui.dp(this, 2), Ui.dp(this, 2));
+        box.addView(tip);
+
+        final EditText cleanEt = addBatchEdit(box, "删除干扰词（匹配完整文件名，含扩展名）", "多个词用逗号或空格分隔，例如：删掉, 干扰");
+        cleanEt.setText(loadCleanKeywords());
+        final EditText nameEt = addBatchEdit(box, "新文件名（含扩展名）", "新的完整文件名");
+        final String initialTarget = it.isDir ? it.name : cleanNameByKeywords(it.name, loadCleanKeywords());
+        nameEt.setText(initialTarget);
+        final String[] lastAuto = {initialTarget};
+
+        cleanEt.addTextChangedListener(new TextWatcher() {
             @Override
-            public void onInput(String name) {
-                if (name == null || name.trim().isEmpty() || name.trim().equals(it.name)) return;
-                final String nn = name.trim();
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                String cur = nameEt.getText().toString();
+                if (!cur.equals(lastAuto[0]) && !cur.equals(it.name)) return; // 用户手动改过则不覆盖
+                String cleaned = it.isDir ? it.name : cleanNameByKeywords(it.name, s.toString());
+                lastAuto[0] = cleaned;
+                nameEt.setText(cleaned);
+                nameEt.setSelection(cleaned.length());
+            }
+        });
+
+        final AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("重命名")
+                .setView(box)
+                .setPositiveButton("确定", null)
+                .setNegativeButton("取消", null)
+                .create();
+        dlg.show();
+        setDialogWidth(dlg, 0.92f);
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                final String nn = nameEt.getText().toString().trim();
+                if (nn.isEmpty() || nn.equals(it.name)) return;
                 if (nn.contains("/") || nn.contains("\\")) {
                     Ui.toast(MainActivity.this, "名称不能包含 / 或 \\");
                     return;
                 }
+                saveCleanKeywords(cleanEt.getText().toString());
+                dlg.dismiss();
                 runTask("重命名", false, "已重命名为 " + nn, new Task() {
                     @Override
                     public String run(ZipUtil.Progress p) {
@@ -5715,143 +5747,74 @@ public class MainActivity extends Activity implements Pane.Host {
         String error;
     }
 
-    /** 清理分卷压缩包扩展名中的干扰词，例如 .7z.0删掉01 → .7z.001、.7z.001删掉 → .7z.001 */
-    private static String cleanArchiveInterference(String name) {
-        if (name == null || name.isEmpty()) return name;
-        String lower = name.toLowerCase(Locale.ROOT);
-        String[] markers = {".tar.bz2", ".tar.gz", ".tar.xz", ".7z", ".zip", ".rar", ".tar", ".bz2", ".xz", ".zst", ".tgz", ".gz", ".iso"};
-        String best = null;
-        int bestEnd = -1;
-        for (String m : markers) {
-            int i = lower.lastIndexOf(m);
-            if (i < 0) continue;
-            int end = i + m.length();
-            if (end > bestEnd || (end == bestEnd && best != null && m.length() > best.length())) {
-                best = m;
-                bestEnd = end;
-            }
-        }
-        String result = name;
-        if (best != null && bestEnd < name.length()) {
-            String head = name.substring(0, bestEnd);
-            String tail = name.substring(bestEnd);
-            if (tail.length() > 0 && !".".equals(tail)) {
-                boolean dirty = false, nonAscii = false;
-                for (int i = 0; i < tail.length(); i++) {
-                    char c = tail.charAt(i);
-                    if (c >= '0' && c <= '9') continue;
-                    if (c == '.') continue;
-                    dirty = true;
-                    if (c > 127) nonAscii = true;
-                }
-                if (dirty) {
-                    int lastDot = tail.lastIndexOf('.');
-                    boolean normalAsciiExt = false;
-                    if (lastDot >= 0 && !nonAscii) {
-                        String seg = tail.substring(lastDot + 1);
-                        if (seg.length() >= 1 && seg.length() <= 5) {
-                            normalAsciiExt = true;
-                            for (int i = 0; i < seg.length(); i++) {
-                                char c = seg.charAt(i);
-                                if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) {
-                                    normalAsciiExt = false;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    if (!normalAsciiExt) {
-                        StringBuilder digits = new StringBuilder();
-                        for (int i = 0; i < tail.length(); i++) {
-                            char c = tail.charAt(i);
-                            if (c >= '0' && c <= '9') digits.append(c);
-                        }
-                        if (digits.length() > 0) {
-                            result = head + "." + digits;
-                        } else if (nonAscii) {
-                            result = head;
-                        }
-                    }
-                }
-            }
-        }
-        if (result.toLowerCase(Locale.ROOT).endsWith(".rar")) {
-            String low = result.toLowerCase(Locale.ROOT);
-            int headDot = result.length() - 4;
-            int pi = low.lastIndexOf(".part", headDot);
-            if (pi >= 0 && pi + 5 <= headDot) {
-                String body = result.substring(pi + 5, headDot);
-                boolean dirty = false, nonAscii = false;
-                for (int i = 0; i < body.length(); i++) {
-                    char c = body.charAt(i);
-                    if (c < '0' || c > '9') dirty = true;
-                    if (c > 127) nonAscii = true;
-                }
-                if (dirty) {
-                    StringBuilder digits = new StringBuilder();
-                    for (int i = 0; i < body.length(); i++) {
-                        char c = body.charAt(i);
-                        if (c >= '0' && c <= '9') digits.append(c);
-                    }
-                    if (digits.length() > 0) {
-                        result = result.substring(0, pi + 5) + digits + result.substring(headDot);
-                    } else if (nonAscii) {
-                        result = result.substring(0, pi + 5) + result.substring(headDot);
-                    }
-                }
-            }
-        }
-        String lowRes = result.toLowerCase(Locale.ROOT);
-        if (!lowRes.endsWith(".zip") && !lowRes.endsWith(".jar")) {
-            int zi = lowRes.lastIndexOf(".z");
-            if (zi >= 0 && zi + 2 < result.length()) {
-                String tail = result.substring(zi + 2);
-                boolean dirty = false, nonAscii = false;
-                StringBuilder digits = new StringBuilder();
-                for (int i = 0; i < tail.length(); i++) {
-                    char c = tail.charAt(i);
-                    if (c >= '0' && c <= '9') digits.append(c);
-                    else {
-                        dirty = true;
-                        if (c > 127) nonAscii = true;
-                    }
-                }
-                if (dirty && nonAscii && digits.length() >= 2) {
-                    result = result.substring(0, zi + 2) + digits;
-                }
-            }
-        }
-        return result;
+    private static final String PREF_CLEAN_KEYWORDS = "rename_clean_keywords";
+    private static final String DEFAULT_CLEAN_KEYWORDS = "删掉, 干扰";
+
+    private String loadCleanKeywords() {
+        return getSharedPreferences(Ui.PREF, 0).getString(PREF_CLEAN_KEYWORDS, DEFAULT_CLEAN_KEYWORDS);
     }
 
-    /** 对单个条目应用批量改名规则：查找替换/前后缀只作用主文件名，扩展名由 newExt 单独控制 */
-    private String batchNewName(FileItem it, String find, String repl, String prefix, String suffix, String newExt, boolean cleanArchiveExt) {
-        String name = it.name == null ? "" : it.name;
-        if (!it.isDir && cleanArchiveExt) name = cleanArchiveInterference(name);
-        String base = name;
-        String ext = "";
-        if (!it.isDir) {
-            int dot = name.lastIndexOf('.');
-            if (dot > 0) {
-                base = name.substring(0, dot);
-                ext = name.substring(dot);
+    private void saveCleanKeywords(String kw) {
+        getSharedPreferences(Ui.PREF, 0).edit().putString(PREF_CLEAN_KEYWORDS, kw == null ? "" : kw.trim()).apply();
+    }
+
+    /** 在完整文件名（含扩展名）中查找并删除指定的干扰词；多个词用逗号/顿号/空格分隔，不区分大小写 */
+    private static String cleanNameByKeywords(String name, String keywords) {
+        if (name == null || name.isEmpty() || keywords == null) return name;
+        String out = name;
+        String[] parts = keywords.split("[,，、;；|\\s]+");
+        for (String k : parts) {
+            String kw = k == null ? "" : k.trim();
+            if (kw.isEmpty()) continue;
+            String lowKw = kw.toLowerCase(Locale.ROOT);
+            int guard = 0;
+            while (guard++ < 64) {
+                int idx = out.toLowerCase(Locale.ROOT).indexOf(lowKw);
+                if (idx < 0) break;
+                String next = out.substring(0, idx) + out.substring(idx + kw.length());
+                if (next.isEmpty()) break;
+                out = next;
             }
         }
-        if (find != null && !find.isEmpty()) base = base.replace(find, repl == null ? "" : repl);
-        if (prefix != null && !prefix.isEmpty()) base = prefix + base;
-        if (suffix != null && !suffix.isEmpty()) base = base + suffix;
+        // 清理多删词后残留的连续点（如 .7z..001），保留开头的点
+        while (out.contains("..")) out = out.replace("..", ".");
+        if (out.startsWith(".") && out.length() > 1) out = "." + out.replaceFirst("^\\.+", "");
+        return out;
+    }
+
+    /** 对单个条目应用批量改名规则：干扰词和查找/替换作用于完整文件名（含扩展名） */
+    private String batchNewName(FileItem it, String find, String repl, String prefix, String suffix, String newExt, String cleanKeywords) {
+        String name = it.name == null ? "" : it.name;
+        if (!it.isDir && cleanKeywords != null && !cleanKeywords.trim().isEmpty()) {
+            name = cleanNameByKeywords(name, cleanKeywords);
+        }
+        if (find != null && !find.isEmpty()) {
+            name = name.replace(find, repl == null ? "" : repl);
+        }
+        if (prefix != null && !prefix.isEmpty()) name = prefix + name;
+        if (suffix != null && !suffix.isEmpty()) {
+            if (it.isDir) {
+                name = name + suffix;
+            } else {
+                int dot = name.lastIndexOf('.');
+                if (dot > 0) name = name.substring(0, dot) + suffix + name.substring(dot);
+                else name = name + suffix;
+            }
+        }
         if (!it.isDir && newExt != null) {
             String ne = newExt.trim();
             if (!ne.isEmpty()) {
+                int dot = name.lastIndexOf('.');
+                String base = dot > 0 ? name.substring(0, dot) : name;
                 if ("-".equals(ne)) {
-                    ext = "";
+                    name = base;
                 } else {
                     while (ne.startsWith(".")) ne = ne.substring(1);
-                    ext = ne.isEmpty() ? "" : "." + ne;
+                    name = ne.isEmpty() ? base : base + "." + ne;
                 }
             }
         }
-        return base + ext;
+        return name;
     }
 
     private String batchNameError(String n) {
@@ -5861,7 +5824,7 @@ public class MainActivity extends Activity implements Pane.Host {
         return null;
     }
 
-    private BatchPlan buildBatchPlan(List<FileItem> sel, String find, String repl, String prefix, String suffix, String newExt, boolean cleanArchiveExt) {
+    private BatchPlan buildBatchPlan(List<FileItem> sel, String find, String repl, String prefix, String suffix, String newExt, String cleanKeywords) {
         BatchPlan plan = new BatchPlan();
         if (sel == null || sel.isEmpty()) {
             plan.error = "没有可改名的项目";
@@ -5872,7 +5835,7 @@ public class MainActivity extends Activity implements Pane.Host {
         for (FileItem it : sel) {
             if (it == null || it.isServerNode || it.isShareNode || it.archiveSource != null) continue;
             usable.add(it);
-            String nn = batchNewName(it, find, repl, prefix, suffix, newExt, cleanArchiveExt);
+            String nn = batchNewName(it, find, repl, prefix, suffix, newExt, cleanKeywords);
             String err = batchNameError(nn);
             if (err != null) {
                 plan.error = "「" + it.name + "」" + err;
@@ -5890,7 +5853,7 @@ public class MainActivity extends Activity implements Pane.Host {
             return plan;
         }
         for (FileItem it : usable) {
-            String nn = batchNewName(it, find, repl, prefix, suffix, newExt, cleanArchiveExt);
+            String nn = batchNewName(it, find, repl, prefix, suffix, newExt, cleanKeywords);
             if (!nn.equals(it.name)) {
                 plan.items.add(it);
                 plan.names.add(nn);
@@ -5976,23 +5939,17 @@ public class MainActivity extends Activity implements Pane.Host {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(Ui.dp(this, 18), Ui.dp(this, 6), Ui.dp(this, 18), Ui.dp(this, 6));
         TextView tip = new TextView(this);
-        tip.setText("对勾选的 " + items.size() + " 项应用以下规则，留空表示不修改。查找/替换、前后缀作用于主文件名，扩展名在最后单独设置。");
+        tip.setText("对勾选的 " + items.size() + " 项应用以下规则，留空表示不修改。删除干扰词与查找/替换都作用于完整文件名（含扩展名）。");
         tip.setTextSize(12f);
         tip.setTextColor(Ui.COLOR_SUB);
         tip.setLineSpacing(Ui.dp(this, 2), 1f);
         tip.setPadding(Ui.dp(this, 2), Ui.dp(this, 4), Ui.dp(this, 2), Ui.dp(this, 2));
         box.addView(tip);
 
-        final CheckBox cleanCb = new CheckBox(this);
-        cleanCb.setText("清理压缩包/分卷扩展名干扰词（如 .7z.0删掉01 → .7z.001）");
-        cleanCb.setTextSize(11.5f);
-        cleanCb.setTextColor(Ui.COLOR_TEXT);
-        try { cleanCb.setButtonTintList(ColorStateList.valueOf(Ui.COLOR_PRIMARY)); } catch (Throwable ignored) {}
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        clp.topMargin = Ui.dp(this, 8);
-        box.addView(cleanCb, clp);
+        final EditText cleanEt = addBatchEdit(box, "删除干扰词（匹配完整文件名，含扩展名）", "多个词用逗号或空格分隔，例如：删掉, 干扰");
+        cleanEt.setText(loadCleanKeywords());
 
-        final EditText findEt = addBatchEdit(box, "查找（主文件名）", "要查找的文字，留空不替换");
+        final EditText findEt = addBatchEdit(box, "查找（完整文件名，含扩展名）", "要查找的文字，留空不替换");
         final EditText replEt = addBatchEdit(box, "替换为", "留空表示删除查找到的文字");
         final EditText prefixEt = addBatchEdit(box, "添加前缀", "例如：备份_");
         final EditText suffixEt = addBatchEdit(box, "添加后缀（扩展名前）", "例如：_副本");
@@ -6016,12 +5973,12 @@ public class MainActivity extends Activity implements Pane.Host {
                 String prefix = prefixEt.getText().toString();
                 String suffix = suffixEt.getText().toString();
                 String newExt = extEt.getText().toString();
-                boolean cleanExt = cleanCb.isChecked();
+                String cleanKw = cleanEt.getText().toString();
                 int changed = 0;
                 int shown = 0;
                 StringBuilder sb = new StringBuilder();
                 for (FileItem it : items) {
-                    String nn = batchNewName(it, find, repl, prefix, suffix, newExt, cleanExt);
+                    String nn = batchNewName(it, find, repl, prefix, suffix, newExt, cleanKw);
                     if (!nn.equals(it.name)) {
                         changed++;
                         if (shown < 8) {
@@ -6054,17 +6011,12 @@ public class MainActivity extends Activity implements Pane.Host {
                 refresh.run();
             }
         };
+        cleanEt.addTextChangedListener(tw);
         findEt.addTextChangedListener(tw);
         replEt.addTextChangedListener(tw);
         prefixEt.addTextChangedListener(tw);
         suffixEt.addTextChangedListener(tw);
         extEt.addTextChangedListener(tw);
-        cleanCb.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
-            @Override
-            public void onCheckedChanged(android.widget.CompoundButton buttonView, boolean isChecked) {
-                refresh.run();
-            }
-        });
         refresh.run();
 
         ScrollView sv = new ScrollView(this);
@@ -6080,10 +6032,11 @@ public class MainActivity extends Activity implements Pane.Host {
         dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                saveCleanKeywords(cleanEt.getText().toString());
                 BatchPlan plan = buildBatchPlan(items,
                         findEt.getText().toString(), replEt.getText().toString(),
                         prefixEt.getText().toString(), suffixEt.getText().toString(),
-                        extEt.getText().toString(), cleanCb.isChecked());
+                        extEt.getText().toString(), cleanEt.getText().toString());
                 if (plan.error != null) {
                     Ui.toast(MainActivity.this, plan.error);
                     return;
@@ -6109,21 +6062,15 @@ public class MainActivity extends Activity implements Pane.Host {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(Ui.dp(this, 18), Ui.dp(this, 6), Ui.dp(this, 18), Ui.dp(this, 6));
         TextView tip = new TextView(this);
-        tip.setText("将修改勾选的 " + items.size() + " 个文件的扩展名；输入扩展名如 jpg（点可省略），输入 - 删除扩展名。");
+        tip.setText("将修改勾选的 " + items.size() + " 个文件的扩展名；输入扩展名如 jpg（点可省略），输入 - 删除扩展名。需要还原分卷扩展名时，可在下方删除干扰词后把新扩展名留空。");
         tip.setTextSize(12f);
         tip.setTextColor(Ui.COLOR_SUB);
         tip.setLineSpacing(Ui.dp(this, 2), 1f);
         tip.setPadding(Ui.dp(this, 2), Ui.dp(this, 4), Ui.dp(this, 2), Ui.dp(this, 2));
         box.addView(tip);
-        final CheckBox cleanExtCb = new CheckBox(this);
-        cleanExtCb.setText("同时清理压缩包/分卷扩展名干扰词（如 .7z.0删掉01 → .7z.001）");
-        cleanExtCb.setTextSize(11.5f);
-        cleanExtCb.setTextColor(Ui.COLOR_TEXT);
-        try { cleanExtCb.setButtonTintList(ColorStateList.valueOf(Ui.COLOR_PRIMARY)); } catch (Throwable ignored) {}
-        LinearLayout.LayoutParams celp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        celp.topMargin = Ui.dp(this, 8);
-        box.addView(cleanExtCb, celp);
-        final EditText extEt = addBatchEdit(box, "新扩展名", "例如 jpg、png、txt；输入 - 删除扩展名");
+        final EditText cleanEt = addBatchEdit(box, "删除干扰词（匹配完整文件名，含扩展名）", "多个词用逗号或空格分隔，例如：删掉, 干扰");
+        cleanEt.setText(loadCleanKeywords());
+        final EditText extEt = addBatchEdit(box, "新扩展名", "例如 jpg、png、txt；输入 - 删除扩展名；留空只清理干扰词");
 
         final TextView preview = new TextView(this);
         preview.setTextSize(12f);
@@ -6139,12 +6086,12 @@ public class MainActivity extends Activity implements Pane.Host {
             @Override
             public void run() {
                 String newExt = extEt.getText().toString();
-                boolean cleanExt = cleanExtCb.isChecked();
+                String cleanKw = cleanEt.getText().toString();
                 int changed = 0;
                 int shown = 0;
                 StringBuilder sb = new StringBuilder();
                 for (FileItem it : items) {
-                    String nn = batchNewName(it, "", "", "", "", newExt, cleanExt);
+                    String nn = batchNewName(it, "", "", "", "", newExt, cleanKw);
                     if (!nn.equals(it.name)) {
                         changed++;
                         if (shown < 8) {
@@ -6155,7 +6102,7 @@ public class MainActivity extends Activity implements Pane.Host {
                     }
                 }
                 if (changed == 0) {
-                    preview.setText("预览：输入新扩展名后在这里显示结果");
+                    preview.setText("预览：设置新扩展名或干扰词后在这里显示结果");
                 } else {
                     String head = "预览（将修改 " + changed + " 项）\n";
                     String tail = changed > shown ? "\n…另有 " + (changed - shown) + " 项" : "";
@@ -6177,9 +6124,17 @@ public class MainActivity extends Activity implements Pane.Host {
                 refresh.run();
             }
         });
-        cleanExtCb.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+        cleanEt.addTextChangedListener(new TextWatcher() {
             @Override
-            public void onCheckedChanged(android.widget.CompoundButton buttonView, boolean isChecked) {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
                 refresh.run();
             }
         });
@@ -6199,12 +6154,13 @@ public class MainActivity extends Activity implements Pane.Host {
             @Override
             public void onClick(View v) {
                 String newExt = extEt.getText().toString().trim();
-                boolean cleanExt = cleanExtCb.isChecked();
-                if (newExt.isEmpty() && !cleanExt) {
-                    Ui.toast(MainActivity.this, "请输入新扩展名，删除扩展名请输入 -，或勾选清理压缩包干扰词");
+                String cleanKw = cleanEt.getText().toString();
+                if (newExt.isEmpty() && cleanKw.trim().isEmpty()) {
+                    Ui.toast(MainActivity.this, "请输入新扩展名，删除扩展名请输入 -，或填写要删除的干扰词");
                     return;
                 }
-                BatchPlan plan = buildBatchPlan(items, "", "", "", "", newExt, cleanExt);
+                saveCleanKeywords(cleanKw);
+                BatchPlan plan = buildBatchPlan(items, "", "", "", "", newExt, cleanKw);
                 if (plan.error != null) {
                     Ui.toast(MainActivity.this, plan.error);
                     return;
@@ -6545,6 +6501,115 @@ public class MainActivity extends Activity implements Pane.Host {
         return i > 0 ? name.substring(0, i) : name;
     }
 
+    /** 压缩包预览页内解压：支持加密压缩包输入密码重试 */
+    private void extractPaneArchiveWithPassword(final Pane p, final File arc, final File dest, final LinkedHashSet<String> only, final String password) {
+        runTask("正在解压", true, "已解压到 " + dest.getAbsolutePath(), new Task() {
+            @Override
+            public String run(ZipUtil.Progress prog) {
+                try {
+                    if (only == null) return ZipUtil.extract(arc, dest, prog, password);
+                    return ZipUtil.extractSelected(arc, dest, only, prog, password);
+                } catch (Throwable t) {
+                    String m = t.getMessage();
+                    return "解压失败: " + (m == null ? t.getClass().getSimpleName() : m);
+                }
+            }
+        }, new Runnable() {
+            @Override
+            public void run() {
+                reloadPanes();
+            }
+        }, new TaskErrorHandler() {
+            @Override
+            public void onError(final String err) {
+                if (ZipUtil.isPasswordError(err) && password == null) {
+                    inputDialog("压缩包已加密，请输入解压密码", "", new OnInput() {
+                        @Override
+                        public void onInput(String pwd) {
+                            if (pwd == null || pwd.isEmpty()) return;
+                            ZipUtil.rememberPassword(arc, pwd);
+                            extractPaneArchiveWithPassword(p, arc, dest, only, pwd);
+                        }
+                    });
+                } else {
+                    new AlertDialog.Builder(MainActivity.this)
+                            .setTitle("操作失败")
+                            .setMessage(ZipUtil.isPasswordError(err) ? "密码不正确，请重试" : err)
+                            .setPositiveButton("好", null)
+                            .show();
+                }
+            }
+        });
+    }
+
+    /** 解压单个文件/压缩包；遇到加密压缩包时弹窗输入密码并自动重试 */
+    private void extractItemWithPassword(final Pane p, final FileItem it, final File dest, final String password) {
+        final boolean fromSmb = it.isNet();
+        runTask("正在解压", true, "已解压到 " + dest.getAbsolutePath(), new Task() {
+            @Override
+            public String run(ZipUtil.Progress prog) {
+                try {
+                    File archive;
+                    if (fromSmb) {
+                        if (it.netProto > 0) archive = downloadNetFileOrThrow(it, prog);
+                        else archive = downloadRemoteFile(it, prog);
+                        if (archive == null) return "下载压缩包失败";
+                        if (password != null && !password.isEmpty()) ZipUtil.rememberPassword(archive, password);
+                    } else {
+                        archive = new File(it.path);
+                    }
+                    if (!dest.exists()) dest.mkdirs();
+                    String err = ZipUtil.extract(archive, dest, prog, password);
+                    if (err == null && fromSmb && archive != null) archive.delete();
+                    return err;
+                } catch (Throwable t) {
+                    return "解压失败: " + t.getMessage();
+                }
+            }
+        }, new Runnable() {
+            @Override
+            public void run() {
+                p.adapter.clearSelection();
+                reloadPanes();
+            }
+        }, new TaskErrorHandler() {
+            @Override
+            public void onError(final String err) {
+                if (ZipUtil.isPasswordError(err) && password == null) {
+                    inputDialog("压缩包已加密，请输入解压密码", "", new OnInput() {
+                        @Override
+                        public void onInput(String pwd) {
+                            if (pwd == null || pwd.isEmpty()) {
+                                Ui.toast(MainActivity.this, "未输入密码，已取消解压");
+                                return;
+                            }
+                            if (!fromSmb) ZipUtil.rememberPassword(new File(it.path), pwd);
+                            extractItemWithPassword(p, it, dest, pwd);
+                        }
+                    });
+                } else {
+                    new AlertDialog.Builder(MainActivity.this)
+                            .setTitle("操作失败")
+                            .setMessage(ZipUtil.isPasswordError(err) ? "密码不正确，请重试" : err)
+                            .setPositiveButton("好", null)
+                            .show();
+                }
+            }
+        });
+    }
+
+    /** 压缩包预览时遇到加密文件，提示输入密码后重试（由 Pane 调用） */
+    public void promptArchivePassword(final File archive, final Runnable retry) {
+        inputDialog("压缩包已加密，请输入解压密码", "", new OnInput() {
+            @Override
+            public void onInput(String pwd) {
+                if (pwd == null || pwd.isEmpty()) return;
+                ZipUtil.rememberPassword(archive, pwd);
+                if (retry != null) retry.run();
+            }
+        });
+    }
+
     private void extractDialog(final Pane p, final FileItem it, final View anchor) {
         final Pane otherP = other(p);
         final List<String> labels = new ArrayList<>();
@@ -6576,34 +6641,7 @@ public class MainActivity extends Activity implements Pane.Host {
             @Override
             public void onPick(int which) {
                 final File dest = dests.get(which);
-                final boolean fromSmb = it.isNet();
-                runTask("正在解压", true, "已解压到 " + dest.getAbsolutePath(), new Task() {
-                    @Override
-                    public String run(ZipUtil.Progress prog) {
-                        try {
-                            File archive;
-                            if (fromSmb) {
-                                if (it.netProto > 0) archive = downloadNetFileOrThrow(it, prog);
-                                else archive = downloadRemoteFile(it, prog);
-                                if (archive == null) return "下载压缩包失败";
-                            } else {
-                                archive = new File(it.path);
-                            }
-                            if (!dest.exists()) dest.mkdirs();
-                            String err = ZipUtil.extract(archive, dest, prog);
-                            if (fromSmb && archive != null) archive.delete();
-                            return err;
-                        } catch (Throwable t) {
-                            return "解压失败: " + t.getMessage();
-                        }
-                    }
-                }, new Runnable() {
-                    @Override
-                    public void run() {
-                        p.adapter.clearSelection();
-                        reloadPanes();
-                    }
-                });
+                extractItemWithPassword(p, it, dest, null);
             }
         };
         if (anchor != null) {
@@ -7443,7 +7481,15 @@ public class MainActivity extends Activity implements Pane.Host {
         String run(ZipUtil.Progress prog);
     }
 
+    private interface TaskErrorHandler {
+        void onError(String err);
+    }
+
     private void runTask(String title, boolean determinate, final String doneMsg, final Task task, final Runnable onSuccess) {
+        runTask(title, determinate, doneMsg, task, onSuccess, null);
+    }
+
+    private void runTask(String title, boolean determinate, final String doneMsg, final Task task, final Runnable onSuccess, final TaskErrorHandler errHandler) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(Ui.dp(this, 22), Ui.dp(this, 18), Ui.dp(this, 22), Ui.dp(this, 14));
@@ -7536,11 +7582,19 @@ public class MainActivity extends Activity implements Pane.Host {
                             return;
                         }
                         if (fres != null) {
-                            new AlertDialog.Builder(MainActivity.this)
-                                    .setTitle("操作失败")
-                                    .setMessage(fres)
-                                    .setPositiveButton("好", null)
-                                    .show();
+                            if (errHandler != null) {
+                                try {
+                                    errHandler.onError(fres);
+                                } catch (Throwable ignored) {
+                                    Ui.toast(MainActivity.this, fres);
+                                }
+                            } else {
+                                new AlertDialog.Builder(MainActivity.this)
+                                        .setTitle("操作失败")
+                                        .setMessage(fres)
+                                        .setPositiveButton("好", null)
+                                        .show();
+                            }
                         } else {
                             if (doneMsg != null) Ui.toast(MainActivity.this, doneMsg);
                             if (onSuccess != null) {

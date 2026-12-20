@@ -385,7 +385,10 @@ public class Pane {
         archiveErr = null;
         archiveLoading = false;
         archiveEntries = new ArrayList<>();
+        archivePasswordAsked = false;
     }
+
+    private boolean archivePasswordAsked = false;
 
     public boolean isArchiveLoading() {
         return archiveLoading;
@@ -1655,6 +1658,19 @@ public class Pane {
                             if (archiveFile != arc) return;
                             setLoading(false);
                             archiveLoading = false;
+                            if (err != null && ZipUtil.isPasswordError(err) && !archivePasswordAsked) {
+                                archivePasswordAsked = true;
+                                archiveErr = "压缩包已加密，请输入密码";
+                                archiveEntries = list;
+                                rebuildArchiveRows();
+                                act.promptArchivePassword(arc, new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        reloadArchive(onDone);
+                                    }
+                                });
+                                return;
+                            }
                             archiveErr = err;
                             archiveEntries = list;
                             rebuildArchiveRows();

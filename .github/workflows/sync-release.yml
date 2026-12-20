@@ -1,0 +1,55 @@
+name: sync-release
+on:
+  push:
+    paths:
+      - '.github/workflows/sync-release.yml'
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Sync files and publish release
+        timeout-minutes: 10
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/dl
+          dl() { curl -fsSL --connect-timeout 20 --max-time 240 --retry 3 --retry-delay 3 --retry-all-errors --speed-limit 1000 --speed-time 45 "$1" -o "$2"; }
+          dl "https://aka.doubaocdn.com/s/gFgC5t8ZnV" /tmp/AGManager-v1.9.31.apk
+          echo "4a1be31a470bab7d51780a289a683c0aedb79a76d57d8b008576a2dd0b6cfdd0  /tmp/AGManager-v1.9.31.apk" | sha256sum -c -
+          dl "https://aka.doubaocdn.com/s/DMgdTvVmrv" /tmp/dl/MainActivity.java
+          echo "55ce8265f2e6c9b3ef24421172b17ecb16bc37d0f68902c35dd51d519c3c31ed  /tmp/dl/MainActivity.java" | sha256sum -c -
+          dl "https://aka.doubaocdn.com/s/WmEtu4RInE" /tmp/dl/ZipUtil.java
+          echo "15215142950da2d0284cb07c5b4dcc6bd16f30d62c3bca7cf69100e420db6b3a  /tmp/dl/ZipUtil.java" | sha256sum -c -
+          dl "https://aka.doubaocdn.com/s/5MbZO0M490" /tmp/dl/Pane.java
+          echo "2c5cd506f6797956a5dce0518ac31ffb83ec063c49280886bfda6ff3a602fd2b  /tmp/dl/Pane.java" | sha256sum -c -
+          dl "https://aka.doubaocdn.com/s/2z80WQcfIV" /tmp/dl/Ui.java
+          echo "5d0f422c8525d6d6f7de5df514b1d7e38cc176d12395838b529cd947ee9c09dc  /tmp/dl/Ui.java" | sha256sum -c -
+          dl "https://aka.doubaocdn.com/s/eB2PCgk9jI" /tmp/dl/AndroidManifest.xml
+          echo "51a26379a85776dae9c462936885916908bf61449ab000fa3f977803c8df1749  /tmp/dl/AndroidManifest.xml" | sha256sum -c -
+          dl "https://aka.doubaocdn.com/s/F8jvGwS8Wp" /tmp/dl/build.sh
+          echo "f348fb5c7b6b8732c3bf1b8482ba5fb32bc077e135d049d75603e4a7d75d17f2  /tmp/dl/build.sh" | sha256sum -c -
+          dl "https://aka.doubaocdn.com/s/5U2fkETLGw" /tmp/dl/README.md
+          echo "54079a6c7fe3072c6f5eb555ec5ab260312aa691dec40cdb5632d8433155f9c6  /tmp/dl/README.md" | sha256sum -c -
+          cp /tmp/dl/MainActivity.java src/com/cxfile/manager/MainActivity.java
+          cp /tmp/dl/ZipUtil.java src/com/cxfile/manager/ZipUtil.java
+          cp /tmp/dl/Pane.java src/com/cxfile/manager/Pane.java
+          cp /tmp/dl/Ui.java src/com/cxfile/manager/Ui.java
+          cp /tmp/dl/AndroidManifest.xml AndroidManifest.xml
+          cp /tmp/dl/build.sh build.sh
+          cp /tmp/dl/README.md README.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm .github/workflows/sync-release.yml
+          git add src/com/cxfile/manager/MainActivity.java src/com/cxfile/manager/ZipUtil.java src/com/cxfile/manager/Pane.java src/com/cxfile/manager/Ui.java AndroidManifest.xml build.sh README.md
+          git commit -m "release: AG管理器 v1.9.31（直角密码弹窗/密码本/右下角解压/进度条与准确报错）"
+          git tag v1.9.31
+          git push origin HEAD:main --tags
+          gh release create v1.9.31 /tmp/AGManager-v1.9.31.apk --repo sunang456/agmanager --title "AG管理器 v1.9.31" --notes $'更新：\n- 直角密码输入弹窗，点外部不再误关闭；密码错误可直接重输。\n- 新增压缩包密码本：保存/使用/管理密码，自动尝试。\n- 压缩包预览右下角新增直角悬浮解压按钮。\n- 进度弹窗改为直角并显示进度条与百分比。\n- 报错更准确，附带分卷合并详情。'

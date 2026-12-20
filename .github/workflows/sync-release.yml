@@ -1,0 +1,52 @@
+name: sync-release
+on:
+  push:
+    paths:
+      - '.github/workflows/sync-release.yml'
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Sync files and publish release
+        timeout-minutes: 10
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/dl
+          dl() { curl -fsSL --connect-timeout 20 --max-time 240 --retry 3 --retry-delay 3 --retry-all-errors --speed-limit 1000 --speed-time 45 "$1" -o "$2"; }
+          dl "https://aka.doubaocdn.com/s/VSkIAVDTS9" /tmp/AGManager-v1.9.29.apk
+          echo "3a49a2ce1005c56ce0656c63cebeba11d1f8aebb4cbccc5f6035e5b40cec88ff  /tmp/AGManager-v1.9.29.apk" | sha256sum -c -
+          dl "https://aka.doubaocdn.com/s/HzUAUI7aTv" /tmp/dl/MainActivity.java
+          echo "36267487fb3e04ca99c80b90a712033118fecdef28bfdcdca8cbaaa216d2e944  /tmp/dl/MainActivity.java" | sha256sum -c -
+          dl "https://aka.doubaocdn.com/s/FUnSJY2XAe" /tmp/dl/ZipUtil.java
+          echo "ea2fd99090c0e9e60e4ca87d3d64962883c5e7d81351fe464ab88437b4e3b876  /tmp/dl/ZipUtil.java" | sha256sum -c -
+          dl "https://aka.doubaocdn.com/s/pOTwTamsmq" /tmp/dl/Pane.java
+          echo "e9653849a97d1e3ad3ed7aed51f1a02a9c5cda55c58c0e0ff54197679c6d1e75  /tmp/dl/Pane.java" | sha256sum -c -
+          dl "https://aka.doubaocdn.com/s/qcWgbanm9j" /tmp/dl/AndroidManifest.xml
+          echo "b52c311681e4afb6de6db5f2e508608702e511e56169cb7413c97005c40a8847  /tmp/dl/AndroidManifest.xml" | sha256sum -c -
+          dl "https://aka.doubaocdn.com/s/j7LMNqvBV2" /tmp/dl/build.sh
+          echo "d235e8a15fc5a822b3e34ea9e9eab3a1970004c4df84ad6621e37be3ee70de7b  /tmp/dl/build.sh" | sha256sum -c -
+          dl "https://aka.doubaocdn.com/s/HJzfF00bfI" /tmp/dl/README.md
+          echo "7ac3ed9dc97bc957561868451eac5ea36e5d4daed82ef2a3c884a0c63282fe75  /tmp/dl/README.md" | sha256sum -c -
+          cp /tmp/dl/MainActivity.java src/com/cxfile/manager/MainActivity.java
+          cp /tmp/dl/ZipUtil.java src/com/cxfile/manager/ZipUtil.java
+          cp /tmp/dl/Pane.java src/com/cxfile/manager/Pane.java
+          cp /tmp/dl/AndroidManifest.xml AndroidManifest.xml
+          cp /tmp/dl/build.sh build.sh
+          cp /tmp/dl/README.md README.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm .github/workflows/sync-release.yml
+          git add src/com/cxfile/manager/MainActivity.java src/com/cxfile/manager/ZipUtil.java src/com/cxfile/manager/Pane.java AndroidManifest.xml build.sh README.md
+          git commit -m "release: AG管理器 v1.9.29（通用干扰词删除 + 加密压缩包密码支持）"
+          git tag v1.9.29
+          git push origin HEAD:main --tags
+          gh release create v1.9.29 /tmp/AGManager-v1.9.29.apk --repo sunang456/agmanager --title "AG管理器 v1.9.29" --notes $'更新：\n- 重命名 / 批量改名 / 更改扩展名统一改为「删除干扰词」：在完整文件名（含扩展名）中匹配并删除填写的词（默认 删掉, 干扰，可修改并自动记住），如 .7z.0删掉01 → .7z.001；查找/替换也作用于完整文件名。\n- 支持带密码的 7z / RAR（含分卷）：预览或解压检测到加密会弹窗输入密码并自动重试。'

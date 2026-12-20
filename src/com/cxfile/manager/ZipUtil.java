@@ -117,11 +117,25 @@ public class ZipUtil {
         return x.compareTo(y);
     }
 
+    /** 解析分卷序号：兼容 .001 以及被插入干扰词的 .0删掉01 / .001删掉 / .0干扰02 等写法；普通二级扩展名 .001.txt 不算分卷 */
+    private static String parseVolumeDigits(String tail) {
+        if (tail == null || tail.isEmpty()) return "";
+        if (isDigits(tail)) return tail;
+        if (tail.charAt(0) < '0' || tail.charAt(0) > '9') return "";
+        StringBuilder digits = new StringBuilder();
+        for (int i = 0; i < tail.length(); i++) {
+            char c = tail.charAt(i);
+            if (c >= '0' && c <= '9') digits.append(c);
+            else if (c > 127) continue; // 允许中文等干扰字符夹在数字之间
+            else return ""; // ASCII 字母/点/符号说明不是分卷编号
+        }
+        return digits.toString();
+    }
+
     private static String digitsSuffix(File f, String baseName) {
         String fn = f.getName();
         if (fn.length() <= baseName.length() + 1) return "";
-        String tail = fn.substring(baseName.length() + 1);
-        return isDigits(tail) ? tail : "";
+        return parseVolumeDigits(fn.substring(baseName.length() + 1));
     }
 
     private static List<File> collectNumberedParts(File parent, final String baseName) {
@@ -129,13 +143,23 @@ public class ZipUtil {
         if (sib == null) return new ArrayList<>();
         String prefixLow = (baseName + ".").toLowerCase(Locale.ROOT);
         List<File> parts = new ArrayList<>();
+        Map<String, File> byNumber = new LinkedHashMap<>();
         for (File f : sib) {
             if (f == null || !f.isFile()) continue;
             String fn = f.getName();
             if (fn.length() <= prefixLow.length()) continue;
             if (!fn.toLowerCase(Locale.ROOT).startsWith(prefixLow)) continue;
-            if (isDigits(fn.substring(prefixLow.length()))) parts.add(f);
+            String tail = fn.substring(prefixLow.length());
+            String digits = parseVolumeDigits(tail);
+            if (digits.isEmpty()) continue;
+            // 同一个序号如果同时存在干净名和带干扰词的副本，优先取干净名，避免重复合并
+            String key = digits.replaceFirst("^0+(?!$)", "");
+            File prev = byNumber.get(key);
+            if (prev == null || (isDigits(prev.getName().substring(prefixLow.length())) && !isDigits(tail))) {
+                byNumber.put(key, f);
+            }
         }
+        parts.addAll(byNumber.values());
         Collections.sort(parts, new Comparator<File>() {
             @Override
             public int compare(File a, File b) {
@@ -290,19 +314,20 @@ public class ZipUtil {
                 return r;
             }
         }
-        // 7z / zip / rar 的数字分卷：xxx.7z.001、xxx.zip.001、xxx.rar.001
-        int dot = name.lastIndexOf('.');
-        if (dot > 0 && dot + 1 < name.length() && isDigits(name.substring(dot + 1))) {
-            String baseName = name.substring(0, dot);
-            String baseLow = baseName.toLowerCase(Locale.ROOT);
-            String suffix = null;
-            if (baseLow.endsWith(".7z")) suffix = ".7z";
-            else if (baseLow.endsWith(".zip")) suffix = ".zip";
-            else if (baseLow.endsWith(".rar")) suffix = ".rar";
-            if (suffix != null && parent != null) {
+        // 7z / zip / rar 的数字分卷：xxx.7z.001、xxx.zip.001、xxx.rar.001，也兼容分卷名里仍带干扰词的情况
+        String[] volExts = {".7z", ".zip", ".rar"};
+        String lowerName = name.toLowerCase(Locale.ROOT);
+        for (String ve : volExts) {
+            int idx = lowerName.lastIndexOf(ve + ".");
+            if (idx <= 0 || idx + ve.length() + 1 >= name.length()) continue;
+            String tail = name.substring(idx + ve.length() + 1);
+            String digits = parseVolumeDigits(tail);
+            if (digits.isEmpty()) continue;
+            String baseName = name.substring(0, idx + ve.length());
+            if (parent != null) {
                 List<File> parts = collectNumberedParts(parent, baseName);
                 if (!parts.isEmpty()) {
-                    r.file = combineParts(parts, suffix, p);
+                    r.file = combineParts(parts, ve, p);
                     r.logicalName = baseName;
                     return r;
                 }
@@ -1135,6 +1160,9 @@ public class ZipUtil {
         }
         if (low.contains("lzma") || low.contains("codec") || low.contains("unsupport")) {
             return "7z 使用了暂不支持的压缩算法: " + (m == null ? t.getClass().getSimpleName() : m);
+        }
+        if (low.contains("corrupt") || low.contains("crc") || low.contains("checksum") || low.contains("unexpected end") || low.contains("truncated")) {
+            return "7z 解压失败：压缩数据损坏或不完整。请确认同目录下所有分卷（.001、.002…）都齐全并属于同一个压缩包；如果压缩包带密码，请确认密码输入正确（错误密码也会导致校验失败）。原始信息：" + (m == null ? t.getClass().getSimpleName() : m);
         }
         return "7z 解压失败: " + (m == null ? t.getClass().getSimpleName() : m);
     }

@@ -55,6 +55,7 @@ public class FileItem {
 
     public static int kindForName(String name) {
         String n = name.toLowerCase(Locale.ROOT);
+        if (isSplitArchiveName(n)) return KIND_ARCHIVE;
         int dot = n.lastIndexOf('.');
         String ext = dot >= 0 ? n.substring(dot + 1) : "";
         switch (ext) {
@@ -95,17 +96,56 @@ public class FileItem {
         }
     }
 
+    /** 是否为分卷压缩包文件名：.7z.001 / .zip.001 / .rar.001 / .z01 / .part1.rar / .r00 */
+    public static boolean isSplitArchiveName(String name) {
+        if (name == null) return false;
+        String n = name.toLowerCase(Locale.ROOT);
+        String[] bases = {".7z.", ".zip.", ".rar."};
+        for (String b : bases) {
+            int i = n.lastIndexOf(b);
+            if (i >= 0) {
+                String tail = n.substring(i + b.length());
+                if (!tail.isEmpty() && allDigits(tail)) return true;
+            }
+        }
+        int dot = n.lastIndexOf('.');
+        if (dot >= 0) {
+            String seg = n.substring(dot + 1);
+            if (seg.length() >= 3 && seg.charAt(0) == 'z' && allDigits(seg.substring(1))) return true;
+            if (seg.length() == 3 && seg.charAt(0) == 'r' && allDigits(seg.substring(1))) return true;
+        }
+        // RAR 分卷 part1.rar / part01.rar
+        if (n.endsWith(".rar")) {
+            int part = n.lastIndexOf(".part");
+            if (part >= 0) {
+                String tail = n.substring(part + 5, n.length() - 4);
+                if (!tail.isEmpty() && allDigits(tail)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean allDigits(String s) {
+        if (s == null || s.isEmpty()) return false;
+        for (int i = 0; i < s.length(); i++) {
+            if (s.charAt(i) < '0' || s.charAt(i) > '9') return false;
+        }
+        return true;
+    }
+
     public static boolean isArchiveName(String name) {
         String n = name.toLowerCase(Locale.ROOT);
         return n.endsWith(".zip") || n.endsWith(".rar") || n.endsWith(".7z")
                 || n.endsWith(".tar") || n.endsWith(".tar.gz") || n.endsWith(".tgz")
-                || n.endsWith(".gz") || n.endsWith(".bz2") || n.endsWith(".xz");
+                || n.endsWith(".gz") || n.endsWith(".bz2") || n.endsWith(".xz")
+                || isSplitArchiveName(n);
     }
 
     public static boolean isSupportedArchive(String name) {
         String n = name.toLowerCase(Locale.ROOT);
         return n.endsWith(".zip") || n.endsWith(".rar") || n.endsWith(".7z") || n.endsWith(".tar")
-                || n.endsWith(".tar.gz") || n.endsWith(".tgz") || n.endsWith(".gz");
+                || n.endsWith(".tar.gz") || n.endsWith(".tgz") || n.endsWith(".gz")
+                || isSplitArchiveName(n);
     }
 
     public String emoji() {

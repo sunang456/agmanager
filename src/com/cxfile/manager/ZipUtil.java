@@ -13,9 +13,13 @@ import java.nio.charset.Charset;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.zip.ZipFile;
 import java.util.Enumeration;
 import java.util.zip.GZIPInputStream;
@@ -33,35 +37,295 @@ import org.apache.commons.compress.archivers.sevenz.SevenZFile;
  */
 public class ZipUtil {
 
+    private static volatile File splitTempDir;
+    private static final LinkedHashMap<String, File> SPLIT_CACHE = new LinkedHashMap<String, File>(4, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, File> eldest) {
+            if (size() > 2) {
+                File f = eldest.getValue();
+                if (f != null) try { f.delete(); } catch (Throwable ignored) {}
+                return true;
+            }
+            return false;
+        }
+    };
+
+    public static void setTempDir(File dir) {
+        splitTempDir = dir;
+        if (dir != null && dir.isDirectory()) {
+            try {
+                File[] fs = dir.listFiles();
+                if (fs != null) {
+                    long old = System.currentTimeMillis() - 24L * 3600 * 1000;
+                    for (File f : fs) {
+                        String n = f.getName();
+                        if (n.startsWith("split_") && f.lastModified() < old) f.delete();
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     public interface Progress {
         void onProgress(String message, long done, long total);
     }
 
+    private static final class ResolvedArchive {
+        File file;
+        String logicalName;
+    }
+
+    private static boolean isDigits(String s) {
+        if (s == null || s.isEmpty()) return false;
+        for (int i = 0; i < s.length(); i++) {
+            if (s.charAt(i) < '0' || s.charAt(i) > '9') return false;
+        }
+        return true;
+    }
+
+    private static int compareNumeric(String a, String b) {
+        String x = a, y = b;
+        while (x.length() > 1 && x.charAt(0) == '0') x = x.substring(1);
+        while (y.length() > 1 && y.charAt(0) == '0') y = y.substring(1);
+        if (x.length() != y.length()) return x.length() - y.length();
+        return x.compareTo(y);
+    }
+
+    private static String digitsSuffix(File f, String baseName) {
+        String fn = f.getName();
+        if (fn.length() <= baseName.length() + 1) return "";
+        String tail = fn.substring(baseName.length() + 1);
+        return isDigits(tail) ? tail : "";
+    }
+
+    private static List<File> collectNumberedParts(File parent, final String baseName) {
+        File[] sib = parent.listFiles();
+        if (sib == null) return new ArrayList<>();
+        String prefixLow = (baseName + ".").toLowerCase(Locale.ROOT);
+        List<File> parts = new ArrayList<>();
+        for (File f : sib) {
+            if (f == null || !f.isFile()) continue;
+            String fn = f.getName();
+            if (fn.length() <= prefixLow.length()) continue;
+            if (!fn.toLowerCase(Locale.ROOT).startsWith(prefixLow)) continue;
+            if (isDigits(fn.substring(prefixLow.length()))) parts.add(f);
+        }
+        Collections.sort(parts, new Comparator<File>() {
+            @Override
+            public int compare(File a, File b) {
+                return compareNumeric(digitsSuffix(a, baseName), digitsSuffix(b, baseName));
+            }
+        });
+        return parts;
+    }
+
+    private static List<File> collectClassicZipParts(File archive) {
+        String name = archive.getName();
+        String low = name.toLowerCase(Locale.ROOT);
+        File parent = archive.getParentFile();
+        if (parent == null) return null;
+        String base;
+        if (low.endsWith(".zip")) {
+            base = name.substring(0, name.length() - 4);
+        } else {
+            int z = low.lastIndexOf(".z");
+            if (z < 0) return null;
+            String tail = low.substring(z + 2);
+            if (tail.length() < 2 || !isDigits(tail)) return null;
+            base = name.substring(0, z);
+        }
+        File[] sib = parent.listFiles();
+        if (sib == null) return null;
+        String baseLow = base.toLowerCase(Locale.ROOT) + ".";
+        List<File> zs = new ArrayList<>();
+        File finalZip = null;
+        for (File f : sib) {
+            if (f == null || !f.isFile()) continue;
+            String fn = f.getName();
+            String fl = fn.toLowerCase(Locale.ROOT);
+            if (!fl.startsWith(baseLow)) continue;
+            String rest = fl.substring(baseLow.length());
+            if (rest.equals("zip")) {
+                finalZip = f;
+            } else if (rest.length() >= 3 && rest.charAt(0) == 'z' && isDigits(rest.substring(1))) {
+                zs.add(f);
+            }
+        }
+        if (zs.isEmpty()) return null;
+        Collections.sort(zs, new Comparator<File>() {
+            @Override
+            public int compare(File a, File b) {
+                String na = a.getName(), nb = b.getName();
+                String sa = na.substring(na.toLowerCase(Locale.ROOT).lastIndexOf(".z") + 2);
+                String sb = nb.substring(nb.toLowerCase(Locale.ROOT).lastIndexOf(".z") + 2);
+                return compareNumeric(sa, sb);
+            }
+        });
+        if (finalZip != null) zs.add(finalZip);
+        return zs;
+    }
+
+    private static File combineParts(List<File> parts, String suffix, Progress p) throws IOException {
+        long total = 0;
+        StringBuilder kb = new StringBuilder();
+        for (File f : parts) {
+            long len = f.length();
+            total += len;
+            kb.append(f.getAbsolutePath()).append('|').append(len).append('|').append(f.lastModified()).append('#');
+        }
+        String key = kb.toString();
+        synchronized (SPLIT_CACHE) {
+            File cached = SPLIT_CACHE.get(key);
+            if (cached != null && cached.exists() && cached.length() == total) return cached;
+        }
+        File dir = splitTempDir;
+        if (dir == null || !dir.isDirectory()) dir = parts.get(0).getParentFile();
+        if (dir == null || !dir.isDirectory()) throw new IOException("无法创建合并分卷的临时目录");
+        File tmp = File.createTempFile("split_", suffix, dir);
+        boolean ok = false;
+        try (OutputStream os = new BufferedOutputStream(new FileOutputStream(tmp))) {
+            byte[] buf = new byte[64 * 1024];
+            long done = 0, last = 0;
+            for (File f : parts) {
+                try (InputStream in = new BufferedInputStream(new FileInputStream(f))) {
+                    int r;
+                    while ((r = in.read(buf)) > 0) {
+                        os.write(buf, 0, r);
+                        done += r;
+                        if (p != null && System.currentTimeMillis() - last > 120) {
+                            last = System.currentTimeMillis();
+                            p.onProgress("正在合并分卷…", done, total);
+                        }
+                    }
+                }
+            }
+            ok = true;
+        } finally {
+            if (!ok) try { tmp.delete(); } catch (Throwable ignored) {}
+        }
+        synchronized (SPLIT_CACHE) {
+            SPLIT_CACHE.put(key, tmp);
+        }
+        return tmp;
+    }
+
+    /** 将分卷压缩包解析为可直接读取的单文件（7z/zip 数字分卷会按序合并到缓存临时文件，rar 分卷自动定位第一卷） */
+    private static ResolvedArchive resolveArchive(File archive, Progress p) throws IOException {
+        ResolvedArchive r = new ResolvedArchive();
+        r.file = archive;
+        r.logicalName = archive.getName();
+        String name = archive.getName();
+        String low = name.toLowerCase(Locale.ROOT);
+        File parent = archive.getParentFile();
+        // RAR 新式分卷 .part01.rar：从第一分卷开始交给 junrar 自动接续
+        if (low.endsWith(".rar")) {
+            int pi = low.lastIndexOf(".part");
+            if (pi >= 0) {
+                String num = name.substring(pi + 5, name.length() - 4);
+                if (isDigits(num) && parent != null) {
+                    String prefixLow = name.substring(0, pi + 5).toLowerCase(Locale.ROOT);
+                    File first = null;
+                    int best = Integer.MAX_VALUE;
+                    File[] sib = parent.listFiles();
+                    if (sib != null) {
+                        for (File f : sib) {
+                            if (f == null || !f.isFile()) continue;
+                            String fl = f.getName().toLowerCase(Locale.ROOT);
+                            if (!fl.startsWith(prefixLow) || !fl.endsWith(".rar")) continue;
+                            String pn = fl.substring(prefixLow.length(), fl.length() - 4);
+                            if (!isDigits(pn)) continue;
+                            try {
+                                int v = Integer.parseInt(pn);
+                                if (v < best) {
+                                    best = v;
+                                    first = f;
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    }
+                    if (first != null) {
+                        r.file = first;
+                        r.logicalName = first.getName();
+                    }
+                }
+            }
+            return r;
+        }
+        // RAR 旧式分卷 .r00/.r01 → 找到同名 .rar 第一卷
+        if (low.length() >= 4 && low.charAt(low.length() - 4) == '.' && low.charAt(low.length() - 3) == 'r'
+                && low.charAt(low.length() - 2) >= '0' && low.charAt(low.length() - 2) <= '9'
+                && low.charAt(low.length() - 1) >= '0' && low.charAt(low.length() - 1) <= '9'
+                && parent != null) {
+            File first = new File(parent, name.substring(0, name.length() - 3) + "rar");
+            if (first.exists()) {
+                r.file = first;
+                r.logicalName = first.getName();
+                return r;
+            }
+        }
+        // 7z / zip / rar 的数字分卷：xxx.7z.001、xxx.zip.001、xxx.rar.001
+        int dot = name.lastIndexOf('.');
+        if (dot > 0 && dot + 1 < name.length() && isDigits(name.substring(dot + 1))) {
+            String baseName = name.substring(0, dot);
+            String baseLow = baseName.toLowerCase(Locale.ROOT);
+            String suffix = null;
+            if (baseLow.endsWith(".7z")) suffix = ".7z";
+            else if (baseLow.endsWith(".zip")) suffix = ".zip";
+            else if (baseLow.endsWith(".rar")) suffix = ".rar";
+            if (suffix != null && parent != null) {
+                List<File> parts = collectNumberedParts(parent, baseName);
+                if (!parts.isEmpty()) {
+                    r.file = combineParts(parts, suffix, p);
+                    r.logicalName = baseName;
+                    return r;
+                }
+            }
+        }
+        // 经典 ZIP 分卷：.z01 + .z02 + ... + .zip
+        List<File> zp = collectClassicZipParts(archive);
+        if (zp != null && !zp.isEmpty()) {
+            String base;
+            if (low.endsWith(".zip")) base = name.substring(0, name.length() - 4);
+            else {
+                int zi = low.lastIndexOf(".z");
+                base = zi >= 0 ? name.substring(0, zi) : name;
+            }
+            r.file = combineParts(zp, ".zip", p);
+            r.logicalName = base + ".zip";
+            return r;
+        }
+        return r;
+    }
+
     /** 同步执行，返回 null 表示成功，否则为错误信息 */
     public static String extract(File archive, File destDir, Progress p) {
-        String name = archive.getName().toLowerCase(Locale.ROOT);
         try {
             if (!destDir.exists() && !destDir.mkdirs()) {
                 return "无法创建目标目录: " + destDir.getAbsolutePath();
             }
+            ResolvedArchive ra = resolveArchive(archive, p);
+            File src = ra.file;
+            String name = ra.logicalName.toLowerCase(Locale.ROOT);
             if (name.endsWith(".zip") || name.endsWith(".jar")) {
-                return unzip(archive, destDir, p);
+                return unzip(src, destDir, p);
             } else if (name.endsWith(".tar")) {
-                try (InputStream in = new BufferedInputStream(new FileInputStream(archive))) {
-                    return untar(in, destDir, p, archive.length(), null);
+                try (InputStream in = new BufferedInputStream(new FileInputStream(src))) {
+                    return untar(in, destDir, p, src.length(), null);
                 }
             } else if (name.endsWith(".tar.gz") || name.endsWith(".tgz")) {
-                try (InputStream in = new GZIPInputStream(new BufferedInputStream(new FileInputStream(archive)))) {
-                    return untar(in, destDir, p, archive.length(), null);
+                try (InputStream in = new GZIPInputStream(new BufferedInputStream(new FileInputStream(src)))) {
+                    return untar(in, destDir, p, src.length(), null);
                 }
             } else if (name.endsWith(".gz")) {
-                return gunzip(archive, destDir, p);
+                return gunzip(src, destDir, p);
             } else if (name.endsWith(".rar")) {
-                return unrar(archive, destDir, p);
+                return unrar(src, destDir, p);
             } else if (name.endsWith(".7z")) {
-                return un7z(archive, destDir, p, null);
+                return un7z(src, destDir, p, null);
             } else {
-                return "暂不支持该格式解压（支持 zip / 7z / rar / tar / tar.gz / tgz / gz）";
+                return "暂不支持该格式解压（支持 zip / 7z / rar / tar / tar.gz / tgz / gz 及分卷压缩包）";
             }
         } catch (Exception e) {
             String m = e.getMessage();
@@ -488,30 +752,32 @@ public class ZipUtil {
     /** 列出压缩包内所有条目；返回 null 成功，否则错误信息 */
     public static String listEntries(File archive, List<EntryInfo> out) {
         out.clear();
-        String name = archive.getName().toLowerCase(Locale.ROOT);
         try {
+            ResolvedArchive ra = resolveArchive(archive, null);
+            File src = ra.file;
+            String name = ra.logicalName.toLowerCase(Locale.ROOT);
             if (name.endsWith(".zip") || name.endsWith(".jar")) {
-                listZip(archive, out);
+                listZip(src, out);
                 return null;
             } else if (name.endsWith(".tar")) {
-                try (InputStream in = new BufferedInputStream(new FileInputStream(archive))) {
+                try (InputStream in = new BufferedInputStream(new FileInputStream(src))) {
                     listTar(in, out);
                 }
                 return null;
             } else if (name.endsWith(".tar.gz") || name.endsWith(".tgz")) {
-                try (InputStream in = new GZIPInputStream(new BufferedInputStream(new FileInputStream(archive)))) {
+                try (InputStream in = new GZIPInputStream(new BufferedInputStream(new FileInputStream(src)))) {
                     listTar(in, out);
                 }
                 return null;
             } else if (name.endsWith(".gz")) {
                 EntryInfo e = new EntryInfo();
-                e.name = gzEntryName(archive);
+                e.name = gzEntryName(src);
                 e.isDir = false;
                 e.size = -1;
                 out.add(e);
                 return null;
             } else if (name.endsWith(".rar")) {
-                try (com.github.junrar.Archive arc = new com.github.junrar.Archive(archive)) {
+                try (com.github.junrar.Archive arc = new com.github.junrar.Archive(src)) {
                     for (com.github.junrar.rarfile.FileHeader fh : arc.getFileHeaders()) {
                         String fn = fh.getFileName();
                         if (fn == null) fn = "";
@@ -537,10 +803,10 @@ public class ZipUtil {
                 }
                 return null;
             } else if (name.endsWith(".7z")) {
-                list7z(archive, out);
+                list7z(src, out);
                 return null;
             }
-            return "暂不支持预览该格式（支持 zip / 7z / jar / tar / tar.gz / tgz / gz / rar）";
+            return "暂不支持预览该格式（支持 zip / 7z / jar / tar / tar.gz / tgz / gz / rar 及分卷压缩包）";
         } catch (Throwable t) {
             String m = t.getMessage();
             return "读取压缩包失败: " + (m == null ? t.getClass().getSimpleName() : m);
@@ -577,6 +843,32 @@ public class ZipUtil {
                 }
                 e.name = n;
                 out.add(e);
+            }
+        } catch (Throwable zipErr) {
+            if (zf != null) try { zf.close(); } catch (Throwable ignored) {}
+            zf = null;
+            out.clear();
+            // 分卷 ZIP 合并后的流不一定能被 ZipFile 随机访问，退化用流式方式列目录
+            try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(new FileInputStream(archive)), Charset.forName("GBK"))) {
+                ZipEntry ze;
+                while ((ze = zis.getNextEntry()) != null) {
+                    String n = normEntryName(ze.getName());
+                    if (!n.isEmpty()) {
+                        EntryInfo e = new EntryInfo();
+                        boolean dir = ze.isDirectory() || n.endsWith("/");
+                        if (dir) {
+                            if (!n.endsWith("/")) n = n + "/";
+                            e.isDir = true;
+                            e.size = 0;
+                        } else {
+                            e.isDir = false;
+                            e.size = ze.getSize();
+                        }
+                        e.name = n;
+                        out.add(e);
+                    }
+                    zis.closeEntry();
+                }
             }
         } finally {
             if (zf != null) try { zf.close(); } catch (Throwable ignored) {}
@@ -652,31 +944,33 @@ public class ZipUtil {
 
     /** 只解压选中的条目（选中的目录会连同其下所有内容一起解压）；selected 为不带结尾 / 的规范化路径 */
     public static String extractSelected(File archive, File destDir, Set<String> selected, Progress p) {
-        String name = archive.getName().toLowerCase(Locale.ROOT);
         try {
             if (selected == null || selected.isEmpty()) return "没有勾选要解压的内容";
             if (!destDir.exists() && !destDir.mkdirs()) {
                 return "无法创建目标目录: " + destDir.getAbsolutePath();
             }
+            ResolvedArchive ra = resolveArchive(archive, p);
+            File src = ra.file;
+            String name = ra.logicalName.toLowerCase(Locale.ROOT);
             if (name.endsWith(".zip") || name.endsWith(".jar")) {
-                return unzipSelected(archive, destDir, selected, p);
+                return unzipSelected(src, destDir, selected, p);
             } else if (name.endsWith(".tar")) {
-                try (InputStream in = new BufferedInputStream(new FileInputStream(archive))) {
-                    return untar(in, destDir, p, archive.length(), selected);
+                try (InputStream in = new BufferedInputStream(new FileInputStream(src))) {
+                    return untar(in, destDir, p, src.length(), selected);
                 }
             } else if (name.endsWith(".tar.gz") || name.endsWith(".tgz")) {
-                try (InputStream in = new GZIPInputStream(new BufferedInputStream(new FileInputStream(archive)))) {
-                    return untar(in, destDir, p, archive.length(), selected);
+                try (InputStream in = new GZIPInputStream(new BufferedInputStream(new FileInputStream(src)))) {
+                    return untar(in, destDir, p, src.length(), selected);
                 }
             } else if (name.endsWith(".gz")) {
-                if (!wanted(gzEntryName(archive), selected)) return "勾选项不在压缩包内";
-                return gunzip(archive, destDir, p);
+                if (!wanted(gzEntryName(src), selected)) return "勾选项不在压缩包内";
+                return gunzip(src, destDir, p);
             } else if (name.endsWith(".rar")) {
-                return unrarSelected(archive, destDir, selected, p);
+                return unrarSelected(src, destDir, selected, p);
             } else if (name.endsWith(".7z")) {
-                return un7z(archive, destDir, p, selected);
+                return un7z(src, destDir, p, selected);
             }
-            return "暂不支持该格式解压（支持 zip / 7z / rar / tar / tar.gz / tgz / gz）";
+            return "暂不支持该格式解压（支持 zip / 7z / rar / tar / tar.gz / tgz / gz 及分卷压缩包）";
         } catch (Throwable t) {
             String m = t.getMessage();
             return "解压失败: " + (m == null ? t.getClass().getSimpleName() : m);
@@ -841,19 +1135,22 @@ public class ZipUtil {
 
     public static byte[] readEntryBytes(File archive, String entryPath, int maxBytes) throws IOException {
         String target = stripSlash(normEntryName(entryPath));
-        String name = archive.getName().toLowerCase(Locale.ROOT);
+        ResolvedArchive ra = resolveArchive(archive, null);
+        File src = ra.file;
+        String name = ra.logicalName.toLowerCase(Locale.ROOT);
         if (name.endsWith(".zip") || name.endsWith(".jar")) {
             ZipFile zf = null;
+            Throwable zipErr = null;
             try {
                 try {
-                    zf = new ZipFile(archive, StandardCharsets.UTF_8);
+                    zf = new ZipFile(src, StandardCharsets.UTF_8);
                     if (hasBadName(zf)) {
                         zf.close();
-                        zf = new ZipFile(archive, Charset.forName("GBK"));
+                        zf = new ZipFile(src, Charset.forName("GBK"));
                     }
                 } catch (IllegalArgumentException badUtf8) {
                     if (zf != null) try { zf.close(); } catch (Throwable ignored) {}
-                    zf = new ZipFile(archive, Charset.forName("GBK"));
+                    zf = new ZipFile(src, Charset.forName("GBK"));
                 }
                 Enumeration<? extends ZipEntry> en = zf.entries();
                 while (en.hasMoreElements()) {
@@ -863,13 +1160,38 @@ public class ZipUtil {
                         return readLimited(zf.getInputStream(ze), maxBytes);
                     }
                 }
+                throw new IOException("压缩包内找不到该文件");
+            } catch (Throwable t) {
+                zipErr = t;
             } finally {
                 if (zf != null) try { zf.close(); } catch (Throwable ignored) {}
+            }
+            // 分卷 ZIP 流式兜底读取
+            try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(new FileInputStream(src)), Charset.forName("GBK"))) {
+                ZipEntry ze;
+                while ((ze = zis.getNextEntry()) != null) {
+                    if (!ze.isDirectory() && stripSlash(normEntryName(ze.getName())).equals(target)) {
+                        java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                        byte[] buf = new byte[64 * 1024];
+                        int r;
+                        while ((r = zis.read(buf)) > 0) {
+                            if (bos.size() + r > maxBytes) throw new IOException("文件过大，暂不支持应用内预览");
+                            bos.write(buf, 0, r);
+                        }
+                        return bos.toByteArray();
+                    }
+                    zis.closeEntry();
+                }
+            } catch (IOException ioe) {
+                if (zipErr == null) throw ioe;
+            }
+            if (zipErr != null && !(zipErr instanceof IOException && zipErr.getMessage() != null && zipErr.getMessage().contains("找不到"))) {
+                throw new IOException("读取 ZIP 失败: " + (zipErr.getMessage() == null ? zipErr.getClass().getSimpleName() : zipErr.getMessage()));
             }
             throw new IOException("压缩包内找不到该文件");
         }
         if (name.endsWith(".7z")) {
-            try (SevenZFile sz = new SevenZFile(archive)) {
+            try (SevenZFile sz = new SevenZFile(src)) {
                 SevenZArchiveEntry e;
                 while ((e = sz.getNextEntry()) != null) {
                     if (e.isDirectory()) continue;
@@ -888,7 +1210,7 @@ public class ZipUtil {
             throw new IOException("压缩包内找不到该文件");
         }
         if (name.endsWith(".rar")) {
-            try (com.github.junrar.Archive arc = new com.github.junrar.Archive(archive)) {
+            try (com.github.junrar.Archive arc = new com.github.junrar.Archive(src)) {
                 for (com.github.junrar.rarfile.FileHeader fh : arc.getFileHeaders()) {
                     String fn = fh.getFileName();
                     if (fn == null || fh.isDirectory()) continue;
@@ -907,14 +1229,14 @@ public class ZipUtil {
             throw new IOException("压缩包内找不到该文件");
         }
         if (name.endsWith(".gz")) {
-            String gzName = stripSlash(normEntryName(gzEntryName(archive)));
+            String gzName = stripSlash(normEntryName(gzEntryName(src)));
             if (!gzName.equals(target)) throw new IOException("压缩包内找不到该文件");
-            try (InputStream in = new GZIPInputStream(new BufferedInputStream(new FileInputStream(archive)))) {
+            try (InputStream in = new GZIPInputStream(new BufferedInputStream(new FileInputStream(src)))) {
                 return readLimited(in, maxBytes);
             }
         }
         if (name.endsWith(".tar") || name.endsWith(".tar.gz") || name.endsWith(".tgz")) {
-            InputStream raw = new BufferedInputStream(new FileInputStream(archive));
+            InputStream raw = new BufferedInputStream(new FileInputStream(src));
             InputStream in = (name.endsWith(".tar.gz") || name.endsWith(".tgz")) ? new GZIPInputStream(raw) : raw;
             try {
                 return readTarEntryBytes(in, target, maxBytes);

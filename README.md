@@ -4,7 +4,7 @@
   <img src="assets/icon.png" alt="AG管理器应用图标" width="240" height="240">
 </p>
 
-> **v1.9.27** · 包名 `com.cxfile.manager` · minSdk 26 / targetSdk 34
+> **v1.9.28** · 包名 `com.cxfile.manager` · minSdk 26 / targetSdk 34
 >
 > 一款纯 Java、无 AndroidX 依赖的安卓文件管理器：默认九宫格开屏，支持单列表 / 双列表 / 九宫格，内置压缩包预览与解压、SMB / FTP / FTPS / WebDAV、Shizuku 受限目录访问、回收站、批量改名与属性查看。
 
@@ -60,7 +60,7 @@
 ```bash
 chmod +x build.sh
 ./build.sh
-# 产物：build/agmanager-v1.9.27.apk
+# 产物：build/agmanager-v1.9.28.apk
 ```
 
 构建流程：`aapt2 compile/link → javac → D8 (tools/r8-9.6.3.jar) → zip 打包 dex + LibVLC so → zipalign → apksigner`。
@@ -77,7 +77,7 @@ chmod +x build.sh
 
 ## 下载
 
-- GitHub Releases 提供打包好的 APK：[AGManager-v1.9.27.apk](https://github.com/sunang456/agmanager/releases/download/v1.9.27/AGManager-v1.9.27.apk)（[Release 页面](https://github.com/sunang456/agmanager/releases/tag/v1.9.27)）。
+- GitHub Releases 提供打包好的 APK：[AGManager-v1.9.28.apk](https://github.com/sunang456/agmanager/releases/download/v1.9.28/AGManager-v1.9.28.apk)（[Release 页面](https://github.com/sunang456/agmanager/releases/tag/v1.9.28)）。
 - 仓库只保存源码与离线依赖，不包含正式签名私钥。
 
 ## 第三方组件
@@ -102,6 +102,10 @@ chmod +x build.sh
 本项目的源码、界面设计、文案与文档由 AI 辅助生成，并经人工提出需求、测试与迭代。AI 生成内容可能包含漏洞、错误或与最新 Android 版本不兼容之处；在设备上执行删除、批量改名、解压覆盖等操作前，请先做好数据备份。本项目按「现状」提供，不附带任何明示或暗示的担保。
 
 ## 历史更新记录
+
+## v1.9.28（2026-12-20）
+- 「批量改名」和「更改扩展名」弹窗新增勾选项「清理压缩包/分卷扩展名干扰词」：勾选后自动识别并清理 `.7z`、`.zip`、`.rar`、`.tar.gz` 等扩展名后的干扰文字，把 `.7z.0删掉01` 还原为 `.7z.001`、`.zip.0干扰02` 还原为 `.zip.002`、`.part01删掉.rar` 还原为 `.part01.rar`、`.z0删掉1` 还原为 `.z01`，支持一次处理大量不同分卷，并在预览列表先展示改名结果。
+- 解压新增分卷压缩包支持：支持 `.7z.001` / `.zip.001` / `.rar.001` 数字分卷、经典 ZIP 分卷 `.z01 + .zip`、RAR 分卷 `.part1.rar` / `.part01.rar` / `.r00`；数字分卷会按序号在缓存中合并后解压，RAR 分卷自动从第一卷开始读取；分卷压缩包的预览、包内图片/文本读取也一并支持。
 
 ## v1.9.27（2026-12-20）
 - 修复资源库等位置打开「属性」弹窗时，弹窗先在屏幕最底部闪现一帧再跳回居中的问题：直角弹窗在首次布局与高度封顶完成前保持不可见，布局稳定到最终居中位置后再一次性显示。

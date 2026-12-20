@@ -334,6 +334,7 @@ public class MainActivity extends Activity implements Pane.Host {
         registerShizukuListeners();
         ThumbLoader.init(this);
         AppIconLoader.init(this);
+        ZipUtil.setTempDir(getCacheDir());
         SmbManager.load(this);
         NetManager.load(this);
         // 开屏固定按「开屏默认显示」设置打开，默认九宫格模式
@@ -3582,7 +3583,7 @@ public class MainActivity extends Activity implements Pane.Host {
             + "- **复制 / 移动 / 重命名 / 删除**：勾选后在底部批量操作执行；本地删除会先移入回收站。\n"
             + "- **回收站**：左上角 ☰ → 回收站，可恢复、永久删除、清空，并可设置保留天数（1–3650 天）。\n"
             + "- **属性**：勾选单个文件后，右上角 ⋮ → 属性（或资源库底部「属性」），可查看路径、大小、修改 / 创建时间、来源、读写权限与隐藏属性，并解析视频 / 音频编码、图像分辨率、PDF 页数、文本编码等格式详情。\n"
-            + "- **批量改名 / 更改扩展名**：在勾选后的批量菜单中操作，支持查找替换、前后缀、新扩展名与实时预览。\n"
+            + "- **批量改名 / 更改扩展名**：在勾选后的批量菜单中操作，支持查找替换、前后缀、新扩展名与实时预览；底部勾选「清理压缩包/分卷扩展名干扰词」可自动把 .7z.0删掉01 这类分卷名恢复为 .7z.001，支持一次处理多个不同分卷。\n"
             + "## 四、搜索\n"
             + "- 点击右上角放大镜（⋮ 旁）打开居中的直角搜索弹窗。\n"
             + "- 默认只保留：**关键词** + **文件类型单选**（全部 / 图片 / 视频 / 音频 / 文档 / 压缩包 / 安装包 / 文件夹），以及最下方「递归搜索子文件夹」「包含隐藏文件」两个勾选项。\n"
@@ -3594,7 +3595,7 @@ public class MainActivity extends Activity implements Pane.Host {
             + "- 搜索结果直接显示在当前窗格（九宫格 / 单列表 / 双列表一致），顶部卡片显示总大小、文件夹数、文件数、总项数、最早 / 最晚创建日期。\n"
             + "- 结果带缩略图与真实文件名；点击图片放大并左右切换，点击视频播放并把本次搜索结果加入播放列表；长按勾选后可查看属性和「所在位置」高亮。\n"
             + "## 五、压缩包\n"
-            + "- 支持 zip / jar / 7z / tar / tar.gz / tgz / gz / rar（含 RAR5）预览与解压。\n"
+            + "- 支持 zip / jar / 7z / tar / tar.gz / tgz / gz / rar（含 RAR5）预览与解压，支持分卷压缩包（.7z.001、.zip.001、.z01、.part1.rar 等）。\n"
             + "- 点击压缩包在当前窗格内预览，包内图片、文本可直接打开；支持按勾选解压或整包解压。\n"
             + "- 7z 使用 Commons Compress + XZ；RAR / RAR5 使用 junrar；SMB 上的 zip 可在线读取并按需解压。\n"
             + "- 加密压缩包暂不支持输入密码。\n"
@@ -5714,9 +5715,119 @@ public class MainActivity extends Activity implements Pane.Host {
         String error;
     }
 
+    /** 清理分卷压缩包扩展名中的干扰词，例如 .7z.0删掉01 → .7z.001、.7z.001删掉 → .7z.001 */
+    private static String cleanArchiveInterference(String name) {
+        if (name == null || name.isEmpty()) return name;
+        String lower = name.toLowerCase(Locale.ROOT);
+        String[] markers = {".tar.bz2", ".tar.gz", ".tar.xz", ".7z", ".zip", ".rar", ".tar", ".bz2", ".xz", ".zst", ".tgz", ".gz", ".iso"};
+        String best = null;
+        int bestEnd = -1;
+        for (String m : markers) {
+            int i = lower.lastIndexOf(m);
+            if (i < 0) continue;
+            int end = i + m.length();
+            if (end > bestEnd || (end == bestEnd && best != null && m.length() > best.length())) {
+                best = m;
+                bestEnd = end;
+            }
+        }
+        String result = name;
+        if (best != null && bestEnd < name.length()) {
+            String head = name.substring(0, bestEnd);
+            String tail = name.substring(bestEnd);
+            if (tail.length() > 0 && !".".equals(tail)) {
+                boolean dirty = false, nonAscii = false;
+                for (int i = 0; i < tail.length(); i++) {
+                    char c = tail.charAt(i);
+                    if (c >= '0' && c <= '9') continue;
+                    if (c == '.') continue;
+                    dirty = true;
+                    if (c > 127) nonAscii = true;
+                }
+                if (dirty) {
+                    int lastDot = tail.lastIndexOf('.');
+                    boolean normalAsciiExt = false;
+                    if (lastDot >= 0 && !nonAscii) {
+                        String seg = tail.substring(lastDot + 1);
+                        if (seg.length() >= 1 && seg.length() <= 5) {
+                            normalAsciiExt = true;
+                            for (int i = 0; i < seg.length(); i++) {
+                                char c = seg.charAt(i);
+                                if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) {
+                                    normalAsciiExt = false;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (!normalAsciiExt) {
+                        StringBuilder digits = new StringBuilder();
+                        for (int i = 0; i < tail.length(); i++) {
+                            char c = tail.charAt(i);
+                            if (c >= '0' && c <= '9') digits.append(c);
+                        }
+                        if (digits.length() > 0) {
+                            result = head + "." + digits;
+                        } else if (nonAscii) {
+                            result = head;
+                        }
+                    }
+                }
+            }
+        }
+        if (result.toLowerCase(Locale.ROOT).endsWith(".rar")) {
+            String low = result.toLowerCase(Locale.ROOT);
+            int headDot = result.length() - 4;
+            int pi = low.lastIndexOf(".part", headDot);
+            if (pi >= 0 && pi + 5 <= headDot) {
+                String body = result.substring(pi + 5, headDot);
+                boolean dirty = false, nonAscii = false;
+                for (int i = 0; i < body.length(); i++) {
+                    char c = body.charAt(i);
+                    if (c < '0' || c > '9') dirty = true;
+                    if (c > 127) nonAscii = true;
+                }
+                if (dirty) {
+                    StringBuilder digits = new StringBuilder();
+                    for (int i = 0; i < body.length(); i++) {
+                        char c = body.charAt(i);
+                        if (c >= '0' && c <= '9') digits.append(c);
+                    }
+                    if (digits.length() > 0) {
+                        result = result.substring(0, pi + 5) + digits + result.substring(headDot);
+                    } else if (nonAscii) {
+                        result = result.substring(0, pi + 5) + result.substring(headDot);
+                    }
+                }
+            }
+        }
+        String lowRes = result.toLowerCase(Locale.ROOT);
+        if (!lowRes.endsWith(".zip") && !lowRes.endsWith(".jar")) {
+            int zi = lowRes.lastIndexOf(".z");
+            if (zi >= 0 && zi + 2 < result.length()) {
+                String tail = result.substring(zi + 2);
+                boolean dirty = false, nonAscii = false;
+                StringBuilder digits = new StringBuilder();
+                for (int i = 0; i < tail.length(); i++) {
+                    char c = tail.charAt(i);
+                    if (c >= '0' && c <= '9') digits.append(c);
+                    else {
+                        dirty = true;
+                        if (c > 127) nonAscii = true;
+                    }
+                }
+                if (dirty && nonAscii && digits.length() >= 2) {
+                    result = result.substring(0, zi + 2) + digits;
+                }
+            }
+        }
+        return result;
+    }
+
     /** 对单个条目应用批量改名规则：查找替换/前后缀只作用主文件名，扩展名由 newExt 单独控制 */
-    private String batchNewName(FileItem it, String find, String repl, String prefix, String suffix, String newExt) {
+    private String batchNewName(FileItem it, String find, String repl, String prefix, String suffix, String newExt, boolean cleanArchiveExt) {
         String name = it.name == null ? "" : it.name;
+        if (!it.isDir && cleanArchiveExt) name = cleanArchiveInterference(name);
         String base = name;
         String ext = "";
         if (!it.isDir) {
@@ -5750,7 +5861,7 @@ public class MainActivity extends Activity implements Pane.Host {
         return null;
     }
 
-    private BatchPlan buildBatchPlan(List<FileItem> sel, String find, String repl, String prefix, String suffix, String newExt) {
+    private BatchPlan buildBatchPlan(List<FileItem> sel, String find, String repl, String prefix, String suffix, String newExt, boolean cleanArchiveExt) {
         BatchPlan plan = new BatchPlan();
         if (sel == null || sel.isEmpty()) {
             plan.error = "没有可改名的项目";
@@ -5761,7 +5872,7 @@ public class MainActivity extends Activity implements Pane.Host {
         for (FileItem it : sel) {
             if (it == null || it.isServerNode || it.isShareNode || it.archiveSource != null) continue;
             usable.add(it);
-            String nn = batchNewName(it, find, repl, prefix, suffix, newExt);
+            String nn = batchNewName(it, find, repl, prefix, suffix, newExt, cleanArchiveExt);
             String err = batchNameError(nn);
             if (err != null) {
                 plan.error = "「" + it.name + "」" + err;
@@ -5779,7 +5890,7 @@ public class MainActivity extends Activity implements Pane.Host {
             return plan;
         }
         for (FileItem it : usable) {
-            String nn = batchNewName(it, find, repl, prefix, suffix, newExt);
+            String nn = batchNewName(it, find, repl, prefix, suffix, newExt, cleanArchiveExt);
             if (!nn.equals(it.name)) {
                 plan.items.add(it);
                 plan.names.add(nn);
@@ -5872,6 +5983,15 @@ public class MainActivity extends Activity implements Pane.Host {
         tip.setPadding(Ui.dp(this, 2), Ui.dp(this, 4), Ui.dp(this, 2), Ui.dp(this, 2));
         box.addView(tip);
 
+        final CheckBox cleanCb = new CheckBox(this);
+        cleanCb.setText("清理压缩包/分卷扩展名干扰词（如 .7z.0删掉01 → .7z.001）");
+        cleanCb.setTextSize(11.5f);
+        cleanCb.setTextColor(Ui.COLOR_TEXT);
+        try { cleanCb.setButtonTintList(ColorStateList.valueOf(Ui.COLOR_PRIMARY)); } catch (Throwable ignored) {}
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.topMargin = Ui.dp(this, 8);
+        box.addView(cleanCb, clp);
+
         final EditText findEt = addBatchEdit(box, "查找（主文件名）", "要查找的文字，留空不替换");
         final EditText replEt = addBatchEdit(box, "替换为", "留空表示删除查找到的文字");
         final EditText prefixEt = addBatchEdit(box, "添加前缀", "例如：备份_");
@@ -5896,11 +6016,12 @@ public class MainActivity extends Activity implements Pane.Host {
                 String prefix = prefixEt.getText().toString();
                 String suffix = suffixEt.getText().toString();
                 String newExt = extEt.getText().toString();
+                boolean cleanExt = cleanCb.isChecked();
                 int changed = 0;
                 int shown = 0;
                 StringBuilder sb = new StringBuilder();
                 for (FileItem it : items) {
-                    String nn = batchNewName(it, find, repl, prefix, suffix, newExt);
+                    String nn = batchNewName(it, find, repl, prefix, suffix, newExt, cleanExt);
                     if (!nn.equals(it.name)) {
                         changed++;
                         if (shown < 8) {
@@ -5938,6 +6059,12 @@ public class MainActivity extends Activity implements Pane.Host {
         prefixEt.addTextChangedListener(tw);
         suffixEt.addTextChangedListener(tw);
         extEt.addTextChangedListener(tw);
+        cleanCb.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(android.widget.CompoundButton buttonView, boolean isChecked) {
+                refresh.run();
+            }
+        });
         refresh.run();
 
         ScrollView sv = new ScrollView(this);
@@ -5956,7 +6083,7 @@ public class MainActivity extends Activity implements Pane.Host {
                 BatchPlan plan = buildBatchPlan(items,
                         findEt.getText().toString(), replEt.getText().toString(),
                         prefixEt.getText().toString(), suffixEt.getText().toString(),
-                        extEt.getText().toString());
+                        extEt.getText().toString(), cleanCb.isChecked());
                 if (plan.error != null) {
                     Ui.toast(MainActivity.this, plan.error);
                     return;
@@ -5988,6 +6115,14 @@ public class MainActivity extends Activity implements Pane.Host {
         tip.setLineSpacing(Ui.dp(this, 2), 1f);
         tip.setPadding(Ui.dp(this, 2), Ui.dp(this, 4), Ui.dp(this, 2), Ui.dp(this, 2));
         box.addView(tip);
+        final CheckBox cleanExtCb = new CheckBox(this);
+        cleanExtCb.setText("同时清理压缩包/分卷扩展名干扰词（如 .7z.0删掉01 → .7z.001）");
+        cleanExtCb.setTextSize(11.5f);
+        cleanExtCb.setTextColor(Ui.COLOR_TEXT);
+        try { cleanExtCb.setButtonTintList(ColorStateList.valueOf(Ui.COLOR_PRIMARY)); } catch (Throwable ignored) {}
+        LinearLayout.LayoutParams celp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        celp.topMargin = Ui.dp(this, 8);
+        box.addView(cleanExtCb, celp);
         final EditText extEt = addBatchEdit(box, "新扩展名", "例如 jpg、png、txt；输入 - 删除扩展名");
 
         final TextView preview = new TextView(this);
@@ -6004,11 +6139,12 @@ public class MainActivity extends Activity implements Pane.Host {
             @Override
             public void run() {
                 String newExt = extEt.getText().toString();
+                boolean cleanExt = cleanExtCb.isChecked();
                 int changed = 0;
                 int shown = 0;
                 StringBuilder sb = new StringBuilder();
                 for (FileItem it : items) {
-                    String nn = batchNewName(it, "", "", "", "", newExt);
+                    String nn = batchNewName(it, "", "", "", "", newExt, cleanExt);
                     if (!nn.equals(it.name)) {
                         changed++;
                         if (shown < 8) {
@@ -6041,6 +6177,12 @@ public class MainActivity extends Activity implements Pane.Host {
                 refresh.run();
             }
         });
+        cleanExtCb.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(android.widget.CompoundButton buttonView, boolean isChecked) {
+                refresh.run();
+            }
+        });
         refresh.run();
 
         ScrollView sv = new ScrollView(this);
@@ -6057,11 +6199,12 @@ public class MainActivity extends Activity implements Pane.Host {
             @Override
             public void onClick(View v) {
                 String newExt = extEt.getText().toString().trim();
-                if (newExt.isEmpty()) {
-                    Ui.toast(MainActivity.this, "请输入新扩展名，删除扩展名请输入 -");
+                boolean cleanExt = cleanExtCb.isChecked();
+                if (newExt.isEmpty() && !cleanExt) {
+                    Ui.toast(MainActivity.this, "请输入新扩展名，删除扩展名请输入 -，或勾选清理压缩包干扰词");
                     return;
                 }
-                BatchPlan plan = buildBatchPlan(items, "", "", "", "", newExt);
+                BatchPlan plan = buildBatchPlan(items, "", "", "", "", newExt, cleanExt);
                 if (plan.error != null) {
                     Ui.toast(MainActivity.this, plan.error);
                     return;
@@ -6372,7 +6515,32 @@ public class MainActivity extends Activity implements Pane.Host {
         });
     }
 
+    private static boolean allDigitsStr(String s) {
+        if (s == null || s.isEmpty()) return false;
+        for (int i = 0; i < s.length(); i++) if (s.charAt(i) < '0' || s.charAt(i) > '9') return false;
+        return true;
+    }
+
     private static String stripExt(String name) {
+        if (name == null) return "";
+        String low = name.toLowerCase(Locale.ROOT);
+        // 分卷：xxx.7z.001 / xxx.zip.001 / xxx.rar.001 → xxx
+        int dot = low.lastIndexOf('.');
+        if (dot > 0 && allDigitsStr(low.substring(dot + 1))) {
+            String base = name.substring(0, dot);
+            String bl = base.toLowerCase(Locale.ROOT);
+            if (bl.endsWith(".7z") || bl.endsWith(".zip") || bl.endsWith(".rar")) return base;
+        }
+        // 经典 ZIP 分卷 xxx.z01 → xxx
+        int zi = low.lastIndexOf(".z");
+        if (zi > 0 && low.substring(zi + 2).length() >= 2 && allDigitsStr(low.substring(zi + 2))) {
+            return name.substring(0, zi);
+        }
+        // RAR 分卷 xxx.part01.rar → xxx
+        if (low.endsWith(".rar")) {
+            int pi = low.lastIndexOf(".part");
+            if (pi > 0 && allDigitsStr(low.substring(pi + 5, low.length() - 4))) return name.substring(0, pi);
+        }
         int i = name.lastIndexOf('.');
         return i > 0 ? name.substring(0, i) : name;
     }
@@ -6401,7 +6569,7 @@ public class MainActivity extends Activity implements Pane.Host {
             return;
         }
         if (!FileItem.isSupportedArchive(it.name)) {
-            Ui.toast(this, "暂不支持该格式解压（支持 zip / 7z / rar / tar / tar.gz / tgz / gz）");
+            Ui.toast(this, "暂不支持该格式解压（支持 zip / 7z / rar / tar / tar.gz / tgz / gz 及分卷压缩包）");
             return;
         }
         Ui.MenuPick pick = new Ui.MenuPick() {

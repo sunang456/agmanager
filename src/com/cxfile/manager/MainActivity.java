@@ -2485,6 +2485,76 @@ public class MainActivity extends Activity implements Pane.Host {
         bottomButtons.addView(b, lp);
     }
 
+    /** 解析分卷文件名的卷号信息：返回 {合并标识, 压缩包基础名, 卷号数字}，不是分卷返回 null */
+    private static String[] splitVolumeMeta(String name) {
+        if (name == null) return null;
+        String low = name.toLowerCase(Locale.ROOT);
+        String[] markers = {".7z.", ".zip.", ".rar."};
+        for (String m : markers) {
+            int idx = low.lastIndexOf(m);
+            if (idx < 0 || idx + m.length() >= name.length()) continue;
+            String tail = name.substring(idx + m.length());
+            String digits = simpleVolumeDigits(tail);
+            if (digits != null) {
+                String base = name.substring(0, idx + m.length() - 1);
+                return new String[]{base.toLowerCase(Locale.ROOT), base, digits};
+            }
+        }
+        if (low.endsWith(".rar")) {
+            int pi = low.lastIndexOf(".part");
+            if (pi >= 0 && pi + 5 < name.length() - 4) {
+                String tail = name.substring(pi + 5, name.length() - 4);
+                String digits = simpleVolumeDigits(tail);
+                if (digits != null) {
+                    String base = name.substring(0, pi);
+                    return new String[]{base.toLowerCase(Locale.ROOT) + ".part", base, digits};
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String simpleVolumeDigits(String tail) {
+        if (tail == null || tail.isEmpty()) return null;
+        if (tail.charAt(0) < '0' || tail.charAt(0) > '9') return null;
+        StringBuilder digits = new StringBuilder();
+        for (int i = 0; i < tail.length(); i++) {
+            char c = tail.charAt(i);
+            if (c >= '0' && c <= '9') digits.append(c);
+            else if (c > 127) continue;
+            else return null;
+        }
+        return digits.length() == 0 ? null : digits.toString();
+    }
+
+    private static int compareVolumeDigits(String a, String b) {
+        String x = a, y = b;
+        while (x.length() > 1 && x.charAt(0) == '0') x = x.substring(1);
+        while (y.length() > 1 && y.charAt(0) == '0') y = y.substring(1);
+        if (x.length() != y.length()) return x.length() - y.length();
+        return x.compareTo(y);
+    }
+
+    /** 同时框选多个分卷（如 .7z.001/.002/.003）时，找出应作为解压入口的第一卷；不构成同一组返回 null */
+    private static FileItem resolveSelectedSplitStart(List<FileItem> sel) {
+        if (sel == null || sel.size() < 2) return null;
+        String commonKey = null;
+        String minDigits = null;
+        FileItem start = null;
+        for (FileItem it : sel) {
+            if (it == null || it.isDir || it.isServerNode || it.isShareNode || it.isNet()) return null;
+            String[] meta = splitVolumeMeta(it.name);
+            if (meta == null) return null;
+            if (commonKey == null) commonKey = meta[0];
+            else if (!commonKey.equals(meta[0])) return null;
+            if (start == null || compareVolumeDigits(meta[2], minDigits) < 0) {
+                start = it;
+                minDigits = meta[2];
+            }
+        }
+        return start;
+    }
+
     private void showDotsMenu(final View anchor) {
         final Pane p = active;
         if (p == null) return;
@@ -2571,6 +2641,17 @@ public class MainActivity extends Activity implements Pane.Host {
                     @Override
                     public void run() {
                         extractDialog(p, selForExtract.get(0), anchor);
+                    }
+                });
+            }
+            // 同时框选同一组分卷时，在右下角 ⋮ 菜单里提供「解压」入口（自动合并整组分卷）
+            final FileItem splitStart = selForExtract.size() >= 2 ? resolveSelectedSplitStart(selForExtract) : null;
+            if (splitStart != null) {
+                labels.add("解压（合并分卷）");
+                acts.add(new Runnable() {
+                    @Override
+                    public void run() {
+                        extractDialog(p, splitStart, anchor);
                     }
                 });
             }
@@ -3626,7 +3707,7 @@ public class MainActivity extends Activity implements Pane.Host {
             + "- 搜索结果直接显示在当前窗格（九宫格 / 单列表 / 双列表一致），顶部卡片显示总大小、文件夹数、文件数、总项数、最早 / 最晚创建日期。\n"
             + "- 结果带缩略图与真实文件名；点击图片放大并左右切换，点击视频播放并把本次搜索结果加入播放列表；长按勾选后可查看属性和「所在位置」高亮。\n"
             + "## 五、压缩包\n"
-            + "- 支持 zip / jar / 7z / tar / tar.gz / tgz / gz / rar（含 RAR5）预览与解压，支持分卷压缩包（.7z.001、.zip.001、.z01、.part1.rar 等）。\n"
+            + "- 支持 zip / jar / 7z / tar / tar.gz / tgz / gz / rar（含 RAR5）预览与解压，支持分卷压缩包（.7z.001、.zip.001、.z01、.part1.rar 等）；也可以一次框选整组分卷，在右下角 ⋮ 菜单点「解压（合并分卷）」。\n"
             + "- 点击压缩包在当前窗格内预览，包内图片、文本可直接打开；预览时右下角有悬浮「解压」按钮，支持按勾选解压或整包解压并显示实时进度。\n"
             + "- 7z 使用 Commons Compress + XZ；RAR / RAR5 使用 junrar；SMB 上的 zip 可在线读取并按需解压。\n"
             + "- 加密 7z / RAR 会弹出直角密码框（点外部不会消失），可保存到「压缩包密码本」（更多 → 压缩包密码本），下次自动尝试密码本中的密码。\n"

@@ -960,6 +960,10 @@ public class ZipUtil {
             if (isPasswordError(m)) {
                 return "7Z_PASSWORD_REQUIRED: 该压缩包已加密，请输入解压密码";
             }
+            String arcLow = archive == null || archive.getName() == null ? "" : archive.getName().toLowerCase(Locale.ROOT);
+            if (arcLow.endsWith(".7z") || arcLow.contains(".7z.")) {
+                return friendly7zError(t);
+            }
             return "读取压缩包失败: " + (m == null ? t.getClass().getSimpleName() : m);
         }
     }

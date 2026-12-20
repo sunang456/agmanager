@@ -105,7 +105,15 @@ public class FileItem {
             int i = n.lastIndexOf(b);
             if (i >= 0) {
                 String tail = n.substring(i + b.length());
-                if (!tail.isEmpty() && allDigits(tail)) return true;
+                if (volumeDigits(tail) != null) return true;
+            }
+        }
+        // RAR 分卷 part1.rar / part01.rar（允许中间夹干扰词）
+        if (n.endsWith(".rar")) {
+            int part = n.lastIndexOf(".part");
+            if (part >= 0) {
+                String tail = n.substring(part + 5, n.length() - 4);
+                if (volumeDigits(tail) != null) return true;
             }
         }
         int dot = n.lastIndexOf('.');
@@ -123,6 +131,21 @@ public class FileItem {
             }
         }
         return false;
+    }
+
+    /** 分卷尾号：纯数字，或开头是数字且只夹带中文等非 ASCII 干扰字符（如 0删掉01 / 001删掉） */
+    private static String volumeDigits(String tail) {
+        if (tail == null || tail.isEmpty()) return null;
+        if (allDigits(tail)) return tail;
+        if (tail.charAt(0) < '0' || tail.charAt(0) > '9') return null;
+        StringBuilder digits = new StringBuilder();
+        for (int i = 0; i < tail.length(); i++) {
+            char c = tail.charAt(i);
+            if (c >= '0' && c <= '9') digits.append(c);
+            else if (c > 127) continue;
+            else return null;
+        }
+        return digits.length() == 0 ? null : digits.toString();
     }
 
     private static boolean allDigits(String s) {

@@ -1,0 +1,52 @@
+name: sync-release
+on:
+  push:
+    paths:
+      - '.github/workflows/sync-release.yml'
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Sync files and publish release
+        timeout-minutes: 10
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/dl
+          dl() { curl -fsSL --connect-timeout 20 --max-time 240 --retry 3 --retry-delay 3 --retry-all-errors --speed-limit 1000 --speed-time 45 "$1" -o "$2"; }
+          dl "https://aka.doubaocdn.com/s/OUVKQrjl38" /tmp/AGManager-v1.9.28.apk
+          echo "586bfc020f96ce59695b811ed62cd61a218630fb49e77b82d4d500af09f26e7c  /tmp/AGManager-v1.9.28.apk" | sha256sum -c -
+          dl "https://aka.doubaocdn.com/s/0CN3gbwwTV" /tmp/dl/MainActivity.java
+          echo "6b52bdb389ad9e57f13a0609710794d49c095b34270d7f68c04f1bc95d212db4  /tmp/dl/MainActivity.java" | sha256sum -c -
+          dl "https://aka.doubaocdn.com/s/G4Xypc7DvC" /tmp/dl/FileItem.java
+          echo "a97bdedcd843f7c256512f8cb51e45d535fca43deef84cffbf5c650f11b19c45  /tmp/dl/FileItem.java" | sha256sum -c -
+          dl "https://aka.doubaocdn.com/s/5RKZPp4AUF" /tmp/dl/ZipUtil.java
+          echo "1983cb4f281089484c4b044f79f7f3f51193831a6c072a1596123d06909f6ee7  /tmp/dl/ZipUtil.java" | sha256sum -c -
+          dl "https://aka.doubaocdn.com/s/h5gXeFKpgq" /tmp/dl/AndroidManifest.xml
+          echo "47fa59d5b17ae0c9290fa23f07b8e9a194b516912586b551e40cd8dc011bffc0  /tmp/dl/AndroidManifest.xml" | sha256sum -c -
+          dl "https://aka.doubaocdn.com/s/NyUBzLcGMO" /tmp/dl/build.sh
+          echo "0c6e5ac191eb08968584b6e7e46e097e624b119c9f11a473c39336f280cf5995  /tmp/dl/build.sh" | sha256sum -c -
+          dl "https://aka.doubaocdn.com/s/MGIQvnVrVq" /tmp/dl/README.md
+          echo "c6ad39a7335a5eb736c8521bb0e50d225acc9976e8eb3fde99af2df9ce6fe183  /tmp/dl/README.md" | sha256sum -c -
+          cp /tmp/dl/MainActivity.java src/com/cxfile/manager/MainActivity.java
+          cp /tmp/dl/FileItem.java src/com/cxfile/manager/FileItem.java
+          cp /tmp/dl/ZipUtil.java src/com/cxfile/manager/ZipUtil.java
+          cp /tmp/dl/AndroidManifest.xml AndroidManifest.xml
+          cp /tmp/dl/build.sh build.sh
+          cp /tmp/dl/README.md README.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm .github/workflows/sync-release.yml
+          git add src/com/cxfile/manager/MainActivity.java src/com/cxfile/manager/FileItem.java src/com/cxfile/manager/ZipUtil.java AndroidManifest.xml build.sh README.md
+          git commit -m "release: AG管理器 v1.9.28（批量清理压缩包干扰词 + 分卷解压支持）"
+          git tag v1.9.28
+          git push origin HEAD:main --tags
+          gh release create v1.9.28 /tmp/AGManager-v1.9.28.apk --repo sunang456/agmanager --title "AG管理器 v1.9.28" --notes $'新增：\n- 批量改名 / 更改扩展名新增「清理压缩包/分卷扩展名干扰词」勾选项，自动把 .7z.0删掉01 还原为 .7z.001，支持批量处理多个分卷并实时预览。\n- 解压新增分卷压缩包支持：.7z.001 / .zip.001 / .rar.001 数字分卷、经典 ZIP 分卷 .z01 + .zip、RAR 分卷 .part1.rar / .r00。\n- 分卷压缩包的预览与包内文件读取同步支持。'

@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.zip.ZipFile;
 import java.util.Enumeration;
@@ -69,10 +70,33 @@ public class ZipUtil {
         }
     }
 
+    private static volatile List<String> SAVED_PASSWORDS = new ArrayList<>();
+
+    /** 密码本：设置后解压/预览加密包会自动尝试这些密码，命中后本次会话直接记住 */
+    public static void setSavedPasswords(List<String> list) {
+        List<String> copy = new ArrayList<>();
+        if (list != null) {
+            for (String p : list) {
+                if (p != null && !p.isEmpty() && !copy.contains(p)) copy.add(p);
+            }
+        }
+        SAVED_PASSWORDS = copy;
+    }
+
+    private static List<String> candidatePasswords(File keyArchive, String explicit) {
+        LinkedHashSet<String> set = new LinkedHashSet<>();
+        if (explicit != null && !explicit.isEmpty()) set.add(explicit);
+        String cached = cachedPassword(keyArchive);
+        if (cached != null && !cached.isEmpty()) set.add(cached);
+        for (String p : SAVED_PASSWORDS) if (p != null && !p.isEmpty()) set.add(p);
+        return new ArrayList<>(set);
+    }
+
     public static boolean isPasswordError(String err) {
         if (err == null) return false;
         String low = err.toLowerCase(Locale.ROOT);
-        return err.contains("_PASSWORD_REQUIRED") || low.contains("password") || low.contains("encrypted") || low.contains("encrypt") || err.contains("密码");
+        // 只把明确需要密码/密码错误的提示当作密码问题；损坏说明里提到“密码”二字不算
+        return err.contains("_PASSWORD_REQUIRED") || err.startsWith("密码错误") || low.contains("password") || low.contains("encrypted") || low.contains("encrypt");
     }
 
     public static void setTempDir(File dir) {
@@ -99,6 +123,7 @@ public class ZipUtil {
     private static final class ResolvedArchive {
         File file;
         String logicalName;
+        String splitNote = "";
     }
 
     private static boolean isDigits(String s) {
@@ -259,6 +284,38 @@ public class ZipUtil {
         return tmp;
     }
 
+    private static String summarizeParts(List<File> parts) {
+        StringBuilder sb = new StringBuilder();
+        int show = Math.min(parts.size(), 6);
+        for (int i = 0; i < show; i++) {
+            if (i > 0) sb.append("、");
+            sb.append(parts.get(i).getName());
+        }
+        if (parts.size() > show) sb.append(" …共 " + parts.size() + " 卷");
+        return sb.toString();
+    }
+
+    private static String describeParts(List<File> parts, String baseName) {
+        if (parts.size() <= 1) {
+            String fn = parts.isEmpty() ? "" : parts.get(0).getName();
+            return "当前只找到 1 个分卷：" + fn + "。如果原压缩包是多卷（.001、.002…），请确认其余分卷也在同一目录且前缀一致。";
+        }
+        // 检查序号是否连续
+        List<Integer> nums = new ArrayList<>();
+        for (File f : parts) {
+            String d = digitsSuffix(f, baseName);
+            try { nums.add(Integer.parseInt(d)); } catch (Throwable ignored) { nums.add(-1); }
+        }
+        int gaps = 0;
+        for (int i = 1; i < nums.size(); i++) {
+            int a = nums.get(i - 1), b = nums.get(i);
+            if (a >= 0 && b >= 0 && b != a + 1) gaps++;
+        }
+        String note = "已按序号合并 " + parts.size() + " 个分卷：" + summarizeParts(parts);
+        if (gaps > 0) note += "（注意：分卷序号不连续，可能缺少某些卷）";
+        return note;
+    }
+
     /** 将分卷压缩包解析为可直接读取的单文件（7z/zip 数字分卷会按序合并到缓存临时文件，rar 分卷自动定位第一卷） */
     private static ResolvedArchive resolveArchive(File archive, Progress p) throws IOException {
         ResolvedArchive r = new ResolvedArchive();
@@ -329,6 +386,7 @@ public class ZipUtil {
                 if (!parts.isEmpty()) {
                     r.file = combineParts(parts, ve, p);
                     r.logicalName = baseName;
+                    r.splitNote = describeParts(parts, baseName);
                     return r;
                 }
             }
@@ -344,6 +402,7 @@ public class ZipUtil {
             }
             r.file = combineParts(zp, ".zip", p);
             r.logicalName = base + ".zip";
+            r.splitNote = "已合并 " + zp.size() + " 个分卷：" + summarizeParts(zp);
             return r;
         }
         return r;
@@ -358,6 +417,7 @@ public class ZipUtil {
     public static String extract(File archive, File destDir, Progress p, String password) {
         if ((password == null || password.isEmpty())) password = cachedPassword(archive);
         try {
+            if (p != null) p.onProgress("正在准备解压…", 0, 1);
             if (!destDir.exists() && !destDir.mkdirs()) {
                 return "无法创建目标目录: " + destDir.getAbsolutePath();
             }
@@ -379,7 +439,9 @@ public class ZipUtil {
             } else if (name.endsWith(".rar")) {
                 return unrar(src, destDir, p, password);
             } else if (name.endsWith(".7z")) {
-                return un7z(src, destDir, p, null, password);
+                String err = un7z(src, destDir, p, null, password, archive);
+                if (err != null && !ra.splitNote.isEmpty()) err = err + "\n" + ra.splitNote;
+                return err;
             } else {
                 return "暂不支持该格式解压（支持 zip / 7z / rar / tar / tar.gz / tgz / gz 及分卷压缩包）";
             }
@@ -889,7 +951,7 @@ public class ZipUtil {
                 }
                 return null;
             } else if (name.endsWith(".7z")) {
-                list7z(src, out);
+                list7z(src, out, archive);
                 return null;
             }
             return "暂不支持预览该格式（支持 zip / 7z / jar / tar / tar.gz / tgz / gz / rar 及分卷压缩包）";
@@ -1062,7 +1124,9 @@ public class ZipUtil {
             } else if (name.endsWith(".rar")) {
                 return unrarSelected(src, destDir, selected, p, password);
             } else if (name.endsWith(".7z")) {
-                return un7z(src, destDir, p, selected, password);
+                String err = un7z(src, destDir, p, selected, password, archive);
+                if (err != null && !ra.splitNote.isEmpty()) err = err + "\n" + ra.splitNote;
+                return err;
             }
             return "暂不支持该格式解压（支持 zip / 7z / rar / tar / tar.gz / tgz / gz 及分卷压缩包）";
         } catch (Throwable t) {
@@ -1155,20 +1219,27 @@ public class ZipUtil {
     private static String friendly7zError(Throwable t) {
         String m = t == null ? null : t.getMessage();
         String low = m == null ? "" : m.toLowerCase(Locale.ROOT);
-        if (low.contains("password") || low.contains("encrypt") || low.contains("crypt") || low.contains("密码") || low.contains("wrong password")) {
+        if (m != null && (m.startsWith("密码错误") || m.startsWith("7Z_PASSWORD_REQUIRED"))) return m;
+        if (low.contains("cannot read encrypted content") || low.contains("without a password") || low.contains("password required")) {
+            return "7Z_PASSWORD_REQUIRED: 该 7z 压缩包已加密（文件名也可能已加密），请输入解压密码";
+        }
+        if (low.contains("wrong password") || low.contains("bad password") || low.contains("invalid password")) {
+            return "密码错误：输入的密码无法解密该 7z 压缩包，请重新输入";
+        }
+        if (low.contains("password") || low.contains("encrypt") || low.contains("crypt") || low.contains("密码")) {
             return "7Z_PASSWORD_REQUIRED: 该 7z 压缩包已加密，请输入解压密码";
         }
         if (low.contains("lzma") || low.contains("codec") || low.contains("unsupport")) {
             return "7z 使用了暂不支持的压缩算法: " + (m == null ? t.getClass().getSimpleName() : m);
         }
-        if (low.contains("corrupt") || low.contains("crc") || low.contains("checksum") || low.contains("unexpected end") || low.contains("truncated")) {
-            return "7z 解压失败：压缩数据损坏或不完整。请确认同目录下所有分卷（.001、.002…）都齐全并属于同一个压缩包；如果压缩包带密码，请确认密码输入正确（错误密码也会导致校验失败）。原始信息：" + (m == null ? t.getClass().getSimpleName() : m);
+        if (low.contains("corrupt") || low.contains("crc") || low.contains("checksum") || low.contains("unexpected end") || low.contains("truncated") || low.contains("malformed")) {
+            return "7z 解压失败（压缩数据损坏、校验不通过或数据不完整）。可能原因：① 密码错误（错误密码会导致解密后的数据校验失败）；② 分卷不齐全或混入了别的分卷；③ 压缩包本身损坏或被改动。原始信息：" + (m == null ? t.getClass().getSimpleName() : m);
         }
         return "7z 解压失败: " + (m == null ? t.getClass().getSimpleName() : m);
     }
 
-    private static void list7z(File archive, List<EntryInfo> out) throws IOException {
-        try (SevenZFile sz = openSevenZ(archive, cachedPassword(archive))) {
+    private static void list7z(File archive, List<EntryInfo> out, File keyArchive) throws IOException {
+        try (SevenZFile sz = openSevenZ(archive, null, keyArchive)) {
             for (SevenZArchiveEntry e : sz.getEntries()) {
                 String n = normEntryName(e.getName());
                 if (n.isEmpty()) continue;
@@ -1188,20 +1259,52 @@ public class ZipUtil {
         }
     }
 
-    private static SevenZFile openSevenZ(File archive, String password) throws IOException {
-        SevenZFile.Builder b = SevenZFile.builder().setFile(archive);
-        if (password != null && !password.isEmpty()) b.setPassword(password);
-        return b.get();
+    /** 打开 7z；自动按「指定密码 → 本次缓存 → 密码本」顺序尝试，成功后记住密码 */
+    private static SevenZFile openSevenZ(File archive, String explicit, File keyArchive) throws IOException {
+        File key = keyArchive != null ? keyArchive : archive;
+        List<String> candidates = candidatePasswords(key, explicit);
+        IOException last = null;
+        boolean explicitFailed = false;
+        // 先试无密码（未加密或仅数据加密的包）
+        try {
+            return SevenZFile.builder().setFile(archive).get();
+        } catch (IOException e) {
+            last = e;
+        }
+        for (String pwd : candidates) {
+            try {
+                SevenZFile sz = SevenZFile.builder().setFile(archive).setPassword(pwd).get();
+                rememberPassword(key, pwd);
+                return sz;
+            } catch (IOException e) {
+                last = e;
+                if (explicit != null && explicit.equals(pwd)) explicitFailed = true;
+            }
+        }
+        if (explicit != null && !explicit.isEmpty() && explicitFailed) {
+            throw new IOException("密码错误：输入的密码无法打开该 7z 压缩包，请重新输入", last);
+        }
+        throw last == null ? new IOException("7Z_PASSWORD_REQUIRED: 该 7z 压缩包已加密，请输入解压密码") : last;
     }
 
-    private static String un7z(File archive, File destDir, Progress p, Set<String> filter, String password) {
+    private static String un7z(File archive, File destDir, Progress p, Set<String> filter, String password, File keyArchive) {
         try {
-            if (p != null) p.onProgress("正在解压 7z…", -1, -1);
+            if (p != null) p.onProgress("正在解压 7z…", 0, 1);
             long total = Math.max(1, archive.length());
-            long[] written = {0};
-            int count = 0;
-            long lastReport = 0;
-            try (SevenZFile sz = openSevenZ(archive, password)) {
+            try (SevenZFile sz = openSevenZ(archive, password, keyArchive)) {
+                // 统计未压缩总大小，进度条按解压出的字节数推进更准确
+                long sizeSum = 0;
+                try {
+                    for (SevenZArchiveEntry ae : sz.getEntries()) {
+                        if (ae == null || ae.isDirectory()) continue;
+                        if (filter != null && !wanted(ae.getName(), filter)) continue;
+                        if (ae.getSize() > 0) sizeSum += ae.getSize();
+                    }
+                } catch (Throwable ignored) {
+                }
+                if (sizeSum > 0) total = sizeSum;
+                long[] written = {0};
+                int count = 0;
                 SevenZArchiveEntry e;
                 byte[] buf = new byte[64 * 1024];
                 long lastPost = 0;
@@ -1222,13 +1325,17 @@ public class ZipUtil {
                             while ((r = sz.read(buf)) > 0) {
                                 os.write(buf, 0, r);
                                 written[0] += r;
-                                if (p != null && System.currentTimeMillis() - lastPost > 100) {
+                                if (p != null && System.currentTimeMillis() - lastPost > 80) {
                                     lastPost = System.currentTimeMillis();
-                                    p.onProgress("正在解压 " + count + " 个文件…", Math.min(total, written[0]), total);
+                                    p.onProgress("正在解压第 " + (count + 1) + " 个文件…", Math.min(total, written[0]), total);
                                 }
                             }
                         }
                         count++;
+                        if (p != null) {
+                            lastPost = System.currentTimeMillis();
+                            p.onProgress("正在解压第 " + count + " 个文件…", Math.min(total, written[0]), total);
+                        }
                     }
                 }
             }
@@ -1299,7 +1406,7 @@ public class ZipUtil {
             throw new IOException("压缩包内找不到该文件");
         }
         if (name.endsWith(".7z")) {
-            try (SevenZFile sz = openSevenZ(src, cachedPassword(archive))) {
+            try (SevenZFile sz = openSevenZ(src, null, archive)) {
                 SevenZArchiveEntry e;
                 while ((e = sz.getNextEntry()) != null) {
                     if (e.isDirectory()) continue;

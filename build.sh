@@ -63,6 +63,6 @@ KS=$ROOT/cxfilemanager.keystore
 if [ ! -f "$KS" ]; then
   $JDK/bin/keytool -genkeypair -keystore "$KS" -alias cx -keyalg RSA -keysize 2048 -validity 10000 -storepass 123456 -keypass 123456 -dname "CN=CX File Manager, O=CX, C=CN" >/dev/null 2>&1
 fi
-$BT/apksigner sign --ks "$KS" --ks-pass pass:123456 --key-pass pass:123456 --ks-key-alias cx --out build/agmanager-v1.9.30.apk build/aligned.apk
-$BT/apksigner verify --print-certs build/agmanager-v1.9.30.apk | head -5
-ls -la build/agmanager-v1.9.30.apk
+$BT/apksigner sign --ks "$KS" --ks-pass pass:123456 --key-pass pass:123456 --ks-key-alias cx --out build/agmanager-v1.9.31.apk build/aligned.apk
+$BT/apksigner verify --print-certs build/agmanager-v1.9.31.apk | head -5
+ls -la build/agmanager-v1.9.31.apk

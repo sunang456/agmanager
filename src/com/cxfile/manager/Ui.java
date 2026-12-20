@@ -310,13 +310,19 @@ public class Ui {
      * 面板高度超过屏幕 72% 时内容区可滚动。
      */
     public static FrameLayout angularDialog(final Activity act, String title, View body, float widthRatio, final Runnable onDismiss) {
+        return angularDialog(act, title, body, widthRatio, onDismiss, true);
+    }
+
+    /** dismissOnOutside=false 时点击遮罩不会关闭，只能点按钮或按返回键关闭 */
+    public static FrameLayout angularDialog(final Activity act, String title, View body, float widthRatio, final Runnable onDismiss, final boolean dismissOnOutside) {
         final FrameLayout overlay = new FrameLayout(act);
         overlay.setBackgroundColor(dark ? 0x99000000 : 0x66000000);
         overlay.setClickable(true);
+        overlay.setFocusable(true);
         overlay.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (onDismiss != null) onDismiss.run();
+                if (dismissOnOutside && onDismiss != null) onDismiss.run();
             }
         });
 

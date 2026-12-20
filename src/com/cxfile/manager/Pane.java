@@ -1666,6 +1666,7 @@ public class Pane {
                                 act.promptArchivePassword(arc, new Runnable() {
                                     @Override
                                     public void run() {
+                                        archivePasswordAsked = false;
                                         reloadArchive(onDone);
                                     }
                                 });

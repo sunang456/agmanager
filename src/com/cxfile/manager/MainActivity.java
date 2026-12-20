@@ -150,6 +150,9 @@ public class MainActivity extends Activity implements Pane.Host {
     private static final int TYPE_ALL = 127;
     private static final int MAX_SEARCH_RESULTS = 5000;
     private FrameLayout searchModalOverlay = null;
+    private View modalInputOverlay = null;
+    private View taskOverlay = null;
+    private TextView archiveFab = null;
     private SearchSpec lastSearchSpec = null;
     private TextView searchAiHintView = null;
 
@@ -335,6 +338,7 @@ public class MainActivity extends Activity implements Pane.Host {
         ThumbLoader.init(this);
         AppIconLoader.init(this);
         ZipUtil.setTempDir(getCacheDir());
+        syncPasswordBookToZipUtil();
         SmbManager.load(this);
         NetManager.load(this);
         // 开屏固定按「开屏默认显示」设置打开，默认九宫格模式
@@ -580,6 +584,32 @@ public class MainActivity extends Activity implements Pane.Host {
         drawerHost.setBackgroundColor(Ui.COLOR_BG);
         drawerHost.addView(rootView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(drawerHost);
+        // 压缩包预览时右下角的直角悬浮「解压」按钮
+        archiveFab = new TextView(this);
+        archiveFab.setText("解压");
+        archiveFab.setTextSize(13.5f);
+        archiveFab.setTypeface(Typeface.DEFAULT_BOLD);
+        archiveFab.setTextColor(0xFFFFFFFF);
+        archiveFab.setGravity(Gravity.CENTER);
+        archiveFab.setSingleLine(true);
+        archiveFab.setIncludeFontPadding(false);
+        archiveFab.setPadding(Ui.dp(this, 16), Ui.dp(this, 11), Ui.dp(this, 16), Ui.dp(this, 11));
+        archiveFab.setBackground(Ui.roundBg(Ui.COLOR_PRIMARY, Ui.COLOR_PRIMARY_DARK, 0, this));
+        archiveFab.setElevation(Ui.dp(this, 6));
+        archiveFab.setVisibility(View.GONE);
+        archiveFab.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                final Pane p = active;
+                if (p == null || !p.inArchive()) return;
+                if (p.adapter.selected.isEmpty()) archiveExtractDialog(p, true, v);
+                else archiveExtractDialog(p, false, v);
+            }
+        });
+        FrameLayout.LayoutParams fabLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END | Gravity.BOTTOM);
+        fabLp.rightMargin = Ui.dp(this, 14);
+        fabLp.bottomMargin = Ui.dp(this, 60);
+        drawerHost.addView(archiveFab, fabLp);
         buildDrawerOverlay();
     }
 
@@ -2359,6 +2389,7 @@ public class MainActivity extends Activity implements Pane.Host {
 
     private void refreshBottomBar() {
         if (bottomButtons == null || active == null) return;
+        if (archiveFab != null) archiveFab.setVisibility(View.GONE);
         bottomButtons.removeAllViews();
         if (!libraryOpen && topPath != null && active != null && active.loc != null) topPath.setText(active.displayTitle());
         updateTopLoading();
@@ -2406,6 +2437,10 @@ public class MainActivity extends Activity implements Pane.Host {
     /** 压缩包预览时的底部工具栏：返回 / 解压选中(N) / 解压全部 / ⋮（全选当前、清空勾选） */
     private void refreshArchiveBottomBar() {
         final Pane p = active;
+        if (archiveFab != null) {
+            archiveFab.setText(p.adapter.selected.isEmpty() ? "解压" : "解压选中(" + p.adapter.selected.size() + ")");
+            archiveFab.setVisibility(View.VISIBLE);
+        }
         addBottomBtn("← 返回", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -2456,6 +2491,13 @@ public class MainActivity extends Activity implements Pane.Host {
         final List<String> labels = new ArrayList<>();
         final List<Runnable> acts = new ArrayList<>();
         if (p.inArchive()) {
+            labels.add("密码本");
+            acts.add(new Runnable() {
+                @Override
+                public void run() {
+                    showPasswordBookDialog();
+                }
+            });
             labels.add("全选当前");
             acts.add(new Runnable() {
                 @Override
@@ -3171,6 +3213,8 @@ public class MainActivity extends Activity implements Pane.Host {
         actions.add(2);
         items.add("设置 / 配色");
         actions.add(4);
+        items.add("压缩包密码本");
+        actions.add(7);
         items.add("权限设置（访问路径 / 通知）");
         actions.add(5);
         items.add("关于 / 使用说明");
@@ -3197,6 +3241,9 @@ public class MainActivity extends Activity implements Pane.Host {
                         break;
                     case 5:
                         openPermissionPanel();
+                        break;
+                    case 7:
+                        showPasswordBookDialog();
                         break;
                     default:
                         showAbout();
@@ -3580,9 +3627,9 @@ public class MainActivity extends Activity implements Pane.Host {
             + "- 结果带缩略图与真实文件名；点击图片放大并左右切换，点击视频播放并把本次搜索结果加入播放列表；长按勾选后可查看属性和「所在位置」高亮。\n"
             + "## 五、压缩包\n"
             + "- 支持 zip / jar / 7z / tar / tar.gz / tgz / gz / rar（含 RAR5）预览与解压，支持分卷压缩包（.7z.001、.zip.001、.z01、.part1.rar 等）。\n"
-            + "- 点击压缩包在当前窗格内预览，包内图片、文本可直接打开；支持按勾选解压或整包解压。\n"
+            + "- 点击压缩包在当前窗格内预览，包内图片、文本可直接打开；预览时右下角有悬浮「解压」按钮，支持按勾选解压或整包解压并显示实时进度。\n"
             + "- 7z 使用 Commons Compress + XZ；RAR / RAR5 使用 junrar；SMB 上的 zip 可在线读取并按需解压。\n"
-            + "- 加密压缩包暂不支持输入密码。\n"
+            + "- 加密 7z / RAR 会弹出直角密码框（点外部不会消失），可保存到「压缩包密码本」（更多 → 压缩包密码本），下次自动尝试密码本中的密码。\n"
             + "## 六、网络存储与后台下载\n"
             + "- 网络位置支持 SMB（SMB2 / SMB3）、FTP、FTPS（显式 TLS）、WebDAV（HTTP / HTTPS）。\n"
             + "- 支持网络目录浏览、搜索、上传、新建、重命名、删除、压缩包在线预览 / 解压。\n"
@@ -6522,8 +6569,8 @@ public class MainActivity extends Activity implements Pane.Host {
         }, new TaskErrorHandler() {
             @Override
             public void onError(final String err) {
-                if (ZipUtil.isPasswordError(err) && password == null) {
-                    inputDialog("压缩包已加密，请输入解压密码", "", new OnInput() {
+                if (ZipUtil.isPasswordError(err)) {
+                    askArchivePassword(arc, password == null ? "压缩包已加密，请输入解压密码" : "密码不正确，请重新输入", new OnInput() {
                         @Override
                         public void onInput(String pwd) {
                             if (pwd == null || pwd.isEmpty()) return;
@@ -6532,11 +6579,7 @@ public class MainActivity extends Activity implements Pane.Host {
                         }
                     });
                 } else {
-                    new AlertDialog.Builder(MainActivity.this)
-                            .setTitle("操作失败")
-                            .setMessage(ZipUtil.isPasswordError(err) ? "密码不正确，请重试" : err)
-                            .setPositiveButton("好", null)
-                            .show();
+                    showAngularMessage("解压失败", err);
                 }
             }
         });
@@ -6575,24 +6618,18 @@ public class MainActivity extends Activity implements Pane.Host {
         }, new TaskErrorHandler() {
             @Override
             public void onError(final String err) {
-                if (ZipUtil.isPasswordError(err) && password == null) {
-                    inputDialog("压缩包已加密，请输入解压密码", "", new OnInput() {
+                if (ZipUtil.isPasswordError(err)) {
+                    File keyArc = fromSmb ? null : new File(it.path);
+                    askArchivePassword(keyArc, password == null ? "压缩包已加密，请输入解压密码" : "密码不正确，请重新输入", new OnInput() {
                         @Override
                         public void onInput(String pwd) {
-                            if (pwd == null || pwd.isEmpty()) {
-                                Ui.toast(MainActivity.this, "未输入密码，已取消解压");
-                                return;
-                            }
+                            if (pwd == null || pwd.isEmpty()) return;
                             if (!fromSmb) ZipUtil.rememberPassword(new File(it.path), pwd);
                             extractItemWithPassword(p, it, dest, pwd);
                         }
                     });
                 } else {
-                    new AlertDialog.Builder(MainActivity.this)
-                            .setTitle("操作失败")
-                            .setMessage(ZipUtil.isPasswordError(err) ? "密码不正确，请重试" : err)
-                            .setPositiveButton("好", null)
-                            .show();
+                    showAngularMessage("解压失败", err);
                 }
             }
         });
@@ -6600,7 +6637,7 @@ public class MainActivity extends Activity implements Pane.Host {
 
     /** 压缩包预览时遇到加密文件，提示输入密码后重试（由 Pane 调用） */
     public void promptArchivePassword(final File archive, final Runnable retry) {
-        inputDialog("压缩包已加密，请输入解压密码", "", new OnInput() {
+        askArchivePassword(archive, "压缩包已加密，请输入解压密码", new OnInput() {
             @Override
             public void onInput(String pwd) {
                 if (pwd == null || pwd.isEmpty()) return;
@@ -7456,25 +7493,486 @@ public class MainActivity extends Activity implements Pane.Host {
         void onInput(String text);
     }
 
+    private TextView modalButton(String label, boolean primary, View.OnClickListener l) {
+        TextView v = new TextView(this);
+        v.setText(label);
+        v.setTextSize(13f);
+        v.setTypeface(primary ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        v.setGravity(Gravity.CENTER);
+        v.setSingleLine(true);
+        v.setPadding(Ui.dp(this, 16), Ui.dp(this, 8), Ui.dp(this, 16), Ui.dp(this, 8));
+        if (primary) {
+            v.setTextColor(0xFFFFFFFF);
+            v.setBackground(Ui.roundBg(Ui.COLOR_PRIMARY, Ui.COLOR_PRIMARY_DARK, 0, this));
+        } else {
+            v.setTextColor(Ui.COLOR_TEXT);
+            v.setBackground(Ui.roundBg(Ui.COLOR_PANEL_BG, Ui.COLOR_PANEL_STROKE, 0, this));
+        }
+        v.setOnClickListener(l);
+        return v;
+    }
+
+    private LinearLayout modalButtonRow(View... buttons) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        for (int i = 0; i < buttons.length; i++) {
+            View b = buttons[i];
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (i > 0) lp.leftMargin = Ui.dp(this, 8);
+            row.addView(b, lp);
+        }
+        return row;
+    }
+
+    /** 统一的无圆角居中弹窗（只能点按钮或按返回键关闭，点外部不会消失） */
+    private void showModalOverlay(FrameLayout overlay) {
+        if (modalInputOverlay != null) {
+            try {
+                ViewGroup parent = (ViewGroup) modalInputOverlay.getParent();
+                if (parent != null) parent.removeView(modalInputOverlay);
+            } catch (Throwable ignored) {
+            }
+        }
+        modalInputOverlay = overlay;
+        addContentView(overlay, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        overlay.bringToFront();
+    }
+
+    private void closeModalInput() {
+        if (modalInputOverlay == null) return;
+        try {
+            ViewGroup parent = (ViewGroup) modalInputOverlay.getParent();
+            if (parent != null) parent.removeView(modalInputOverlay);
+        } catch (Throwable ignored) {
+        }
+        modalInputOverlay = null;
+    }
+
     private void inputDialog(String title, String defValue, final OnInput cb) {
-        final EditText et = new EditText(this);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(Ui.dp(this, 2), Ui.dp(this, 6), Ui.dp(this, 2), Ui.dp(this, 4));
+        final EditText et = batchEditText("");
         et.setText(defValue == null ? "" : defValue);
         et.setSingleLine(true);
         et.setSelectAllOnFocus(true);
-        FrameLayout wrap = new FrameLayout(this);
-        wrap.setPadding(Ui.dp(this, 20), Ui.dp(this, 10), Ui.dp(this, 20), Ui.dp(this, 4));
-        wrap.addView(et, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
-        new AlertDialog.Builder(this)
-                .setTitle(title)
-                .setView(wrap)
-                .setPositiveButton("确定", new DialogInterface.OnClickListener() {
+        body.addView(et, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout row = modalButtonRow(
+                modalButton("取消", false, new View.OnClickListener() {
                     @Override
-                    public void onClick(DialogInterface d, int w) {
-                        cb.onInput(et.getText().toString());
+                    public void onClick(View v) {
+                        closeModalInput();
                     }
-                })
-                .setNegativeButton("取消", null)
-                .show();
+                }),
+                modalButton("确定", true, new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        String val = et.getText().toString();
+                        closeModalInput();
+                        cb.onInput(val);
+                    }
+                }));
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.topMargin = Ui.dp(this, 14);
+        body.addView(row, rlp);
+        FrameLayout overlay = Ui.angularDialog(this, title, body, 0.90f, new Runnable() {
+            @Override
+            public void run() {
+                closeModalInput();
+            }
+        }, false);
+        showModalOverlay(overlay);
+        et.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    et.requestFocus();
+                    et.setSelection(et.getText().length());
+                    InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                    if (imm != null) imm.showSoftInput(et, InputMethodManager.SHOW_IMPLICIT);
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    /** 直角提示弹窗 */
+    private void showAngularMessage(String title, String message) {
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(Ui.dp(this, 2), Ui.dp(this, 6), Ui.dp(this, 2), Ui.dp(this, 4));
+        TextView tv = new TextView(this);
+        tv.setText(message == null ? "" : message);
+        tv.setTextSize(13f);
+        tv.setTextColor(Ui.COLOR_TEXT);
+        tv.setLineSpacing(Ui.dp(this, 3), 1.05f);
+        tv.setTextIsSelectable(true);
+        body.addView(tv);
+        LinearLayout row = modalButtonRow(modalButton("好", true, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                closeModalInput();
+            }
+        }));
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.topMargin = Ui.dp(this, 14);
+        body.addView(row, rlp);
+        FrameLayout overlay = Ui.angularDialog(this, title, body, 0.90f, new Runnable() {
+            @Override
+            public void run() {
+                closeModalInput();
+            }
+        }, false);
+        showModalOverlay(overlay);
+    }
+
+    // ==================== 压缩包密码本 ====================
+
+    private static class PwdEntry {
+        String name;
+        String password;
+    }
+
+    private List<PwdEntry> loadPasswordBook() {
+        List<PwdEntry> list = new ArrayList<>();
+        try {
+            String raw = getSharedPreferences(Ui.PREF, 0).getString("archive_password_book", "[]");
+            org.json.JSONArray arr = new org.json.JSONArray(raw);
+            for (int i = 0; i < arr.length(); i++) {
+                org.json.JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                String pw = o.optString("pwd", "");
+                if (pw == null || pw.isEmpty()) continue;
+                PwdEntry e = new PwdEntry();
+                e.name = o.optString("name", "未命名");
+                e.password = pw;
+                list.add(e);
+            }
+        } catch (Throwable ignored) {
+        }
+        return list;
+    }
+
+    private void savePasswordBook(List<PwdEntry> list) {
+        try {
+            org.json.JSONArray arr = new org.json.JSONArray();
+            if (list != null) {
+                for (PwdEntry e : list) {
+                    if (e == null || e.password == null || e.password.isEmpty()) continue;
+                    org.json.JSONObject o = new org.json.JSONObject();
+                    o.put("name", e.name == null || e.name.isEmpty() ? "未命名" : e.name);
+                    o.put("pwd", e.password);
+                    arr.put(o);
+                }
+            }
+            getSharedPreferences(Ui.PREF, 0).edit().putString("archive_password_book", arr.toString()).apply();
+        } catch (Throwable ignored) {
+        }
+        syncPasswordBookToZipUtil();
+    }
+
+    private void syncPasswordBookToZipUtil() {
+        List<String> pws = new ArrayList<>();
+        for (PwdEntry e : loadPasswordBook()) pws.add(e.password);
+        ZipUtil.setSavedPasswords(pws);
+    }
+
+    private void addPasswordBookEntry(String name, String pwd) {
+        if (pwd == null || pwd.isEmpty()) return;
+        List<PwdEntry> list = loadPasswordBook();
+        String nm = name == null ? "" : name.trim();
+        if (nm.isEmpty()) nm = "未命名";
+        boolean updated = false;
+        for (PwdEntry e : list) {
+            if (nm.equals(e.name) || pwd.equals(e.password)) {
+                e.name = nm;
+                e.password = pwd;
+                updated = true;
+                break;
+            }
+        }
+        if (!updated) {
+            PwdEntry e = new PwdEntry();
+            e.name = nm;
+            e.password = pwd;
+            list.add(0, e);
+        }
+        savePasswordBook(list);
+    }
+
+    /** 加密压缩包密码输入弹窗：直角、点外部不关闭、可从密码本快速选择并保存新密码 */
+    private void askArchivePassword(final File archive, final String hint, final OnInput cb) {
+        final String arcName = archive != null ? archive.getName() : "压缩包";
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(Ui.dp(this, 2), Ui.dp(this, 6), Ui.dp(this, 2), Ui.dp(this, 4));
+        TextView tip = new TextView(this);
+        tip.setText("文件：" + arcName);
+        tip.setTextSize(11.5f);
+        tip.setTextColor(Ui.COLOR_SUB);
+        tip.setLineSpacing(Ui.dp(this, 2), 1f);
+        body.addView(tip);
+        if (hint != null && !hint.isEmpty()) {
+            TextView h = new TextView(this);
+            h.setText(hint);
+            h.setTextSize(12f);
+            h.setTextColor(Ui.isDark(this) ? 0xFFFFB74D : 0xFFB45309);
+            h.setPadding(0, Ui.dp(this, 4), 0, 0);
+            body.addView(h);
+        }
+        final EditText pwdEt = batchEditText("输入解压密码");
+        pwdEt.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        elp.topMargin = Ui.dp(this, 8);
+        body.addView(pwdEt, elp);
+
+        final EditText noteEt = addBatchEdit(body, "密码本名称（保存时使用）", "例如：某游戏资源包");
+        noteEt.setText(arcName);
+
+        final CheckBox saveCb = new CheckBox(this);
+        saveCb.setText("保存到密码本（下次自动尝试）");
+        saveCb.setTextSize(12f);
+        saveCb.setTextColor(Ui.COLOR_TEXT);
+        saveCb.setChecked(true);
+        try { saveCb.setButtonTintList(ColorStateList.valueOf(Ui.COLOR_PRIMARY)); } catch (Throwable ignored) {}
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.topMargin = Ui.dp(this, 8);
+        body.addView(saveCb, clp);
+
+        final List<PwdEntry> entries = loadPasswordBook();
+        if (!entries.isEmpty()) {
+            TextView bk = new TextView(this);
+            bk.setText("密码本（点一条自动填入）");
+            bk.setTextSize(11f);
+            bk.setTextColor(Ui.COLOR_SUB);
+            bk.setPadding(0, Ui.dp(this, 10), 0, Ui.dp(this, 2));
+            body.addView(bk);
+            int show = Math.min(entries.size(), 6);
+            for (int i = 0; i < show; i++) {
+                final PwdEntry pe = entries.get(i);
+                TextView row = new TextView(this);
+                row.setText(pe.name + "   ·   " + (pe.password.length() > 12 ? pe.password.substring(0, 12) + "…" : pe.password));
+                row.setTextSize(12f);
+                row.setTextColor(Ui.COLOR_TEXT);
+                row.setSingleLine(true);
+                row.setPadding(Ui.dp(this, 9), Ui.dp(this, 7), Ui.dp(this, 9), Ui.dp(this, 7));
+                row.setBackground(Ui.roundBg(Ui.COLOR_BG, Ui.COLOR_DIVIDER, 0, this));
+                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                blp.topMargin = Ui.dp(this, 4);
+                row.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        pwdEt.setText(pe.password);
+                        noteEt.setText(pe.name);
+                        saveCb.setChecked(true);
+                        pwdEt.setSelection(pwdEt.getText().length());
+                    }
+                });
+                body.addView(row, blp);
+            }
+            if (entries.size() > show) {
+                TextView more = new TextView(this);
+                more.setText("…还有 " + (entries.size() - show) + " 条，可在「更多 → 压缩包密码本」中管理");
+                more.setTextSize(10.5f);
+                more.setTextColor(Ui.COLOR_SUB);
+                more.setPadding(0, Ui.dp(this, 4), 0, 0);
+                body.addView(more);
+            }
+        }
+
+        LinearLayout row = modalButtonRow(
+                modalButton("取消", false, new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        closeModalInput();
+                    }
+                }),
+                modalButton("确定", true, new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        String pwd = pwdEt.getText().toString();
+                        if (pwd.isEmpty()) {
+                            Ui.toast(MainActivity.this, "请输入解压密码");
+                            return;
+                        }
+                        if (saveCb.isChecked()) {
+                            addPasswordBookEntry(noteEt.getText().toString(), pwd);
+                        }
+                        closeModalInput();
+                        cb.onInput(pwd);
+                    }
+                }));
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.topMargin = Ui.dp(this, 14);
+        body.addView(row, rlp);
+        FrameLayout overlay = Ui.angularDialog(this, "压缩包密码", body, 0.94f, new Runnable() {
+            @Override
+            public void run() {
+                closeModalInput();
+            }
+        }, false);
+        showModalOverlay(overlay);
+        pwdEt.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    pwdEt.requestFocus();
+                    InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                    if (imm != null) imm.showSoftInput(pwdEt, InputMethodManager.SHOW_IMPLICIT);
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    private void showPasswordBookDialog() {
+        closeModalInput();
+        final List<PwdEntry> entries = loadPasswordBook();
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(Ui.dp(this, 2), Ui.dp(this, 6), Ui.dp(this, 2), Ui.dp(this, 4));
+        TextView tip = new TextView(this);
+        tip.setText("解压/预览加密压缩包时会优先弹出密码本里的密码自动尝试；密码仅保存在本机应用设置中。");
+        tip.setTextSize(11.5f);
+        tip.setTextColor(Ui.COLOR_SUB);
+        tip.setLineSpacing(Ui.dp(this, 2), 1f);
+        body.addView(tip);
+        LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        addLp.topMargin = Ui.dp(this, 10);
+        body.addView(modalButton("＋ 新增密码", true, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                closeModalInput();
+                passwordEntryDialog(-1, "", "");
+            }
+        }), addLp);
+        if (entries.isEmpty()) {
+            TextView none = new TextView(this);
+            none.setText("密码本还是空的。可以在解压加密压缩包时勾选「保存到密码本」，或点上方按钮手动添加。");
+            none.setTextSize(12f);
+            none.setTextColor(Ui.COLOR_SUB);
+            none.setPadding(0, Ui.dp(this, 14), 0, 0);
+            body.addView(none);
+        } else {
+            for (int i = 0; i < entries.size(); i++) {
+                final int idx = i;
+                final PwdEntry pe = entries.get(i);
+                LinearLayout card = new LinearLayout(this);
+                card.setOrientation(LinearLayout.VERTICAL);
+                card.setPadding(Ui.dp(this, 10), Ui.dp(this, 8), Ui.dp(this, 10), Ui.dp(this, 8));
+                card.setBackground(Ui.roundBg(Ui.COLOR_CARD_SOFT, Ui.COLOR_DIVIDER, 0, this));
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                clp.topMargin = Ui.dp(this, 8);
+                TextView nm = new TextView(this);
+                nm.setText(pe.name);
+                nm.setTextSize(13f);
+                nm.setTypeface(Typeface.DEFAULT_BOLD);
+                nm.setTextColor(Ui.COLOR_TEXT);
+                nm.setSingleLine(true);
+                card.addView(nm);
+                TextView pw = new TextView(this);
+                pw.setText("密码：" + pe.password);
+                pw.setTextSize(12f);
+                pw.setTextColor(Ui.COLOR_SUB);
+                pw.setTextIsSelectable(true);
+                pw.setPadding(0, Ui.dp(this, 3), 0, Ui.dp(this, 6));
+                card.addView(pw);
+                LinearLayout actions = new LinearLayout(this);
+                actions.setOrientation(LinearLayout.HORIZONTAL);
+                actions.addView(modalButton("复制", false, new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        copyText(pe.password);
+                        Ui.toast(MainActivity.this, "已复制密码");
+                    }
+                }));
+                LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                alp.leftMargin = Ui.dp(this, 6);
+                actions.addView(modalButton("编辑", false, new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        closeModalInput();
+                        passwordEntryDialog(idx, pe.name, pe.password);
+                    }
+                }), alp);
+                LinearLayout.LayoutParams alp2 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                alp2.leftMargin = Ui.dp(this, 6);
+                actions.addView(modalButton("删除", false, new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        List<PwdEntry> latest = loadPasswordBook();
+                        if (idx >= 0 && idx < latest.size()) latest.remove(idx);
+                        savePasswordBook(latest);
+                        Ui.toast(MainActivity.this, "已从密码本删除");
+                        showPasswordBookDialog();
+                    }
+                }), alp2);
+                card.addView(actions);
+                body.addView(card, clp);
+            }
+        }
+        FrameLayout overlay = Ui.angularDialog(this, "压缩包密码本", body, 0.94f, new Runnable() {
+            @Override
+            public void run() {
+                closeModalInput();
+            }
+        }, false);
+        showModalOverlay(overlay);
+    }
+
+    private void passwordEntryDialog(final int editIndex, String defName, String defPwd) {
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(Ui.dp(this, 2), Ui.dp(this, 6), Ui.dp(this, 2), Ui.dp(this, 4));
+        final EditText nameEt = addBatchEdit(body, "名称 / 备注", "例如：游戏资源包");
+        nameEt.setText(defName == null ? "" : defName);
+        final EditText pwdEt = addBatchEdit(body, "密码", "输入要保存的密码");
+        pwdEt.setText(defPwd == null ? "" : defPwd);
+        LinearLayout row = modalButtonRow(
+                modalButton("取消", false, new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        closeModalInput();
+                        showPasswordBookDialog();
+                    }
+                }),
+                modalButton("保存", true, new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        String pwd = pwdEt.getText().toString();
+                        String nm = nameEt.getText().toString().trim();
+                        if (pwd.isEmpty()) {
+                            Ui.toast(MainActivity.this, "密码不能为空");
+                            return;
+                        }
+                        if (nm.isEmpty()) nm = "未命名";
+                        List<PwdEntry> list = loadPasswordBook();
+                        if (editIndex >= 0 && editIndex < list.size()) {
+                            list.get(editIndex).name = nm;
+                            list.get(editIndex).password = pwd;
+                        } else {
+                            PwdEntry e = new PwdEntry();
+                            e.name = nm;
+                            e.password = pwd;
+                            list.add(0, e);
+                        }
+                        savePasswordBook(list);
+                        closeModalInput();
+                        showPasswordBookDialog();
+                    }
+                }));
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.topMargin = Ui.dp(this, 14);
+        body.addView(row, rlp);
+        FrameLayout overlay = Ui.angularDialog(this, editIndex >= 0 ? "编辑密码" : "新增密码", body, 0.90f, new Runnable() {
+            @Override
+            public void run() {
+                closeModalInput();
+                showPasswordBookDialog();
+            }
+        }, false);
+        showModalOverlay(overlay);
     }
 
     private interface Task {
@@ -7489,39 +7987,71 @@ public class MainActivity extends Activity implements Pane.Host {
         runTask(title, determinate, doneMsg, task, onSuccess, null);
     }
 
+    private void removeTaskOverlay() {
+        if (taskOverlay == null) return;
+        try {
+            ViewGroup parent = (ViewGroup) taskOverlay.getParent();
+            if (parent != null) parent.removeView(taskOverlay);
+        } catch (Throwable ignored) {
+        }
+        taskOverlay = null;
+    }
+
     private void runTask(String title, boolean determinate, final String doneMsg, final Task task, final Runnable onSuccess, final TaskErrorHandler errHandler) {
+        removeTaskOverlay();
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(Ui.dp(this, 22), Ui.dp(this, 18), Ui.dp(this, 22), Ui.dp(this, 14));
+        box.setPadding(Ui.dp(this, 2), Ui.dp(this, 8), Ui.dp(this, 2), Ui.dp(this, 4));
         final TextView msg = new TextView(this);
         msg.setText("准备中…");
-        msg.setTextSize(12);
+        msg.setTextSize(13f);
         msg.setTextColor(Ui.COLOR_TEXT);
         box.addView(msg);
+        final TextView percent = new TextView(this);
+        percent.setText(determinate ? "0%" : "");
+        percent.setTextSize(12f);
+        percent.setTextColor(Ui.COLOR_PRIMARY);
+        percent.setGravity(Gravity.END);
+        percent.setTypeface(Typeface.DEFAULT_BOLD);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        plp.topMargin = Ui.dp(this, 8);
+        box.addView(percent, plp);
         final ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         bar.setMax(1000);
-        if (determinate) bar.setIndeterminate(true); // 等待第一个进度再切确定进度
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(this, 6));
-        blp.topMargin = Ui.dp(this, 12);
+        bar.setIndeterminate(!determinate);
+        if (determinate) bar.setProgress(0);
+        try { bar.setProgressTintList(ColorStateList.valueOf(Ui.COLOR_PRIMARY)); } catch (Throwable ignored) {}
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(this, 10));
+        blp.topMargin = Ui.dp(this, 4);
         box.addView(bar, blp);
 
         taskCancelled = false;
-        final AlertDialog dlg = new AlertDialog.Builder(this)
-                .setTitle(title)
-                .setView(box)
-                .setNegativeButton("取消", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface d, int w) {
-                        taskCancelled = true;
-                        msg.setText("正在取消…");
-                    }
-                })
-                .setCancelable(false)
-                .create();
-        try {
-            dlg.show();
-        } catch (Throwable ignored) {
-        }
+        final Runnable cancelAction = new Runnable() {
+            @Override
+            public void run() {
+                taskCancelled = true;
+                msg.setText("正在取消…");
+            }
+        };
+        LinearLayout btnRow = modalButtonRow(modalButton("取消", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                cancelAction.run();
+            }
+        }));
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        rlp.topMargin = Ui.dp(this, 14);
+        box.addView(btnRow, rlp);
+        FrameLayout overlay = Ui.angularDialog(this, title, box, 0.90f, new Runnable() {
+            @Override
+            public void run() {
+                cancelAction.run();
+            }
+        }, false);
+        taskOverlay = overlay;
+        addContentView(overlay, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        overlay.bringToFront();
+
         final boolean[] cancelledShown = {false};
         final Runnable cancelWatch = new Runnable() {
             @Override
@@ -7530,28 +8060,28 @@ public class MainActivity extends Activity implements Pane.Host {
                     cancelledShown[0] = true;
                     msg.setText("正在取消…");
                 }
-                ui.postDelayed(this, 200);
+                ui.postDelayed(this, 250);
             }
         };
-        ui.postDelayed(cancelWatch, 200);
-        final boolean[] gotProgress = {false};
+        ui.postDelayed(cancelWatch, 250);
         final long[] lastPost = {0};
         final ZipUtil.Progress prog = new ZipUtil.Progress() {
             @Override
             public void onProgress(final String message, final long done, final long total) {
                 long now = System.currentTimeMillis();
-                boolean force = done < 0 || total <= 0 || (total > 0 && done >= total);
-                if (!force && now - lastPost[0] < 90) return;
+                boolean force = done <= 0 || total <= 0 || done >= total;
+                if (!force && now - lastPost[0] < 60) return;
                 lastPost[0] = now;
                 ui.post(new Runnable() {
                     @Override
                     public void run() {
                         if (isFinishing()) return;
-                        msg.setText(message == null ? "" : message);
-                        if (done > 0 && total > 0) {
-                            gotProgress[0] = true;
+                        if (message != null && !message.isEmpty()) msg.setText(message);
+                        if (done >= 0 && total > 0) {
+                            int v = (int) Math.max(0, Math.min(1000, done * 1000 / total));
                             bar.setIndeterminate(false);
-                            bar.setProgress((int) Math.min(1000, done * 1000 / total));
+                            bar.setProgress(v);
+                            percent.setText((v / 10) + "%");
                         }
                     }
                 });
@@ -7572,10 +8102,7 @@ public class MainActivity extends Activity implements Pane.Host {
                     public void run() {
                         if (isFinishing()) return;
                         ui.removeCallbacks(cancelWatch);
-                        try {
-                            dlg.dismiss();
-                        } catch (Throwable ignored) {
-                        }
+                        removeTaskOverlay();
                         if (taskCancelled || "已取消".equals(fres)) {
                             Ui.toast(MainActivity.this, "已取消");
                             refreshBottomBar();
@@ -7586,14 +8113,10 @@ public class MainActivity extends Activity implements Pane.Host {
                                 try {
                                     errHandler.onError(fres);
                                 } catch (Throwable ignored) {
-                                    Ui.toast(MainActivity.this, fres);
+                                    showAngularMessage("操作失败", fres);
                                 }
                             } else {
-                                new AlertDialog.Builder(MainActivity.this)
-                                        .setTitle("操作失败")
-                                        .setMessage(fres)
-                                        .setPositiveButton("好", null)
-                                        .show();
+                                showAngularMessage("操作失败", fres);
                             }
                         } else {
                             if (doneMsg != null) Ui.toast(MainActivity.this, doneMsg);
@@ -9158,6 +9681,10 @@ public class MainActivity extends Activity implements Pane.Host {
 
     @Override
     public void onBackPressed() {
+        if (modalInputOverlay != null) {
+            closeModalInput();
+            return;
+        }
         if (searchModalOverlay != null) {
             closeSearchModal();
             return;

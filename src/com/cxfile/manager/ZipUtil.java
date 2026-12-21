@@ -2,9 +2,11 @@ package com.cxfile.manager;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -14,6 +16,7 @@ import java.nio.charset.Charset;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
@@ -31,11 +34,23 @@ import java.util.zip.ZipOutputStream;
 
 import org.apache.commons.compress.archivers.sevenz.SevenZArchiveEntry;
 import org.apache.commons.compress.archivers.sevenz.SevenZFile;
+import org.apache.commons.compress.archivers.sevenz.SevenZMethod;
+import org.apache.commons.compress.archivers.sevenz.SevenZOutputFile;
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
+import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
+import org.apache.commons.compress.compressors.gzip.GzipCompressorOutputStream;
+import net.lingala.zip4j.model.FileHeader;
+import net.lingala.zip4j.model.ZipParameters;
+import net.lingala.zip4j.model.enums.AesKeyStrength;
+import net.lingala.zip4j.model.enums.AesVersion;
+import net.lingala.zip4j.model.enums.CompressionLevel;
+import net.lingala.zip4j.model.enums.CompressionMethod;
+import net.lingala.zip4j.model.enums.EncryptionMethod;
 
 /**
  * 纯 Java 解压/压缩工具：
- *  - 解压：zip（自动兼容 GBK 文件名）、tar、tar.gz / tgz、gz、rar(RAR4/RAR5, junrar 8.1.2)
- *  - 压缩：zip
+ *  - 解压：zip（自动兼容 GBK 文件名，支持 ZipCrypto / AES 密码）、tar、tar.gz / tgz、gz、rar(RAR4/RAR5, junrar 8.1.2)、7z
+ *  - 压缩：zip（可选 AES-256 密码 / 分卷）、7z（可选 AES-256 密码 / 分卷）、tar、tar.gz（可选分卷）
  */
 public class ZipUtil {
 
@@ -385,8 +400,8 @@ public class ZipUtil {
                 return r;
             }
         }
-        // 7z / zip / rar 的数字分卷：xxx.7z.001、xxx.zip.001、xxx.rar.001，也兼容分卷名里仍带干扰词的情况
-        String[] volExts = {".7z", ".zip", ".rar"};
+        // 7z / zip / rar / tar / tar.gz / tgz 的数字分卷：xxx.7z.001、xxx.zip.001 等，也兼容分卷名里仍带干扰词的情况
+        String[] volExts = {".tar.gz", ".tar", ".tgz", ".7z", ".zip", ".rar"};
         String lowerName = name.toLowerCase(Locale.ROOT);
         for (String ve : volExts) {
             int idx = lowerName.lastIndexOf(ve + ".");
@@ -427,7 +442,7 @@ public class ZipUtil {
         return extract(archive, destDir, p, null);
     }
 
-    /** 带密码的解压（7z / RAR）：password 为空时与无密码版本一致 */
+    /** 带密码的解压（zip / 7z / RAR）：password 为空时与无密码版本一致 */
     public static String extract(File archive, File destDir, Progress p, String password) {
         if ((password == null || password.isEmpty())) password = cachedPassword(archive);
         try {
@@ -439,7 +454,9 @@ public class ZipUtil {
             File src = ra.file;
             String name = ra.logicalName.toLowerCase(Locale.ROOT);
             if (name.endsWith(".zip") || name.endsWith(".jar")) {
-                return unzip(src, destDir, p);
+                String err = unzip(src, destDir, p, password, archive);
+                if (err != null && !ra.splitNote.isEmpty()) err = err + "\n" + ra.splitNote;
+                return err;
             } else if (name.endsWith(".tar")) {
                 try (InputStream in = new BufferedInputStream(new FileInputStream(src))) {
                     return untar(in, destDir, p, src.length(), null);
@@ -461,6 +478,7 @@ public class ZipUtil {
             }
         } catch (Exception e) {
             String m = e.getMessage();
+            if (m != null && (m.startsWith("密码错误") || m.contains("_PASSWORD_REQUIRED"))) return m;
             return "解压失败: " + (m == null ? e.getClass().getSimpleName() : m);
         }
     }
@@ -500,7 +518,160 @@ public class ZipUtil {
         }
     }
 
-    private static String unzip(File archive, File destDir, Progress p) throws IOException {
+    private static boolean zip4jEncrypted(File archive) {
+        if (archive == null || !archive.isFile()) return false;
+        try (net.lingala.zip4j.ZipFile zf = new net.lingala.zip4j.ZipFile(archive)) {
+            return zf.isValidZipFile() && zf.isEncrypted();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static List<FileHeader> zip4jHeaders(File archive) throws IOException {
+        try (net.lingala.zip4j.ZipFile zf = new net.lingala.zip4j.ZipFile(archive)) {
+            zf.setCharset(StandardCharsets.UTF_8);
+            return zf.getFileHeaders();
+        } catch (Throwable t) {
+            String m = t.getMessage();
+            throw new IOException(m == null ? t.getClass().getSimpleName() : m, t);
+        }
+    }
+
+    private static boolean zip4jPasswordOk(File archive, List<FileHeader> headers, String password) {
+        if (password == null || password.isEmpty()) return false;
+        try (net.lingala.zip4j.ZipFile zf = new net.lingala.zip4j.ZipFile(archive, password.toCharArray())) {
+            zf.setCharset(StandardCharsets.UTF_8);
+            FileHeader target = null;
+            long best = Long.MAX_VALUE;
+            for (FileHeader h : headers) {
+                if (h == null || !h.isEncrypted() || h.isDirectory()) continue;
+                long sz = h.getUncompressedSize();
+                if (sz >= 0 && sz < best) {
+                    best = sz;
+                    target = h;
+                }
+            }
+            if (target == null) {
+                for (FileHeader h : headers) {
+                    if (h != null && h.isEncrypted()) {
+                        target = h;
+                        break;
+                    }
+                }
+            }
+            if (target == null) return true;
+            try (InputStream in = zf.getInputStream(target)) {
+                byte[] probe = new byte[32];
+                in.read(probe);
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static String resolveZipPassword(File archive, List<FileHeader> headers, File keyArchive, String explicit) throws IOException {
+        File key = keyArchive != null ? keyArchive : archive;
+        List<String> candidates = candidatePasswords(key, explicit);
+        for (String pwd : candidates) {
+            if (zip4jPasswordOk(archive, headers, pwd)) {
+                rememberPassword(key, pwd);
+                return pwd;
+            }
+        }
+        if (!candidates.isEmpty()) throw new IOException("密码错误：输入的密码无法解密该 ZIP 压缩包，请重新输入");
+        throw new IOException("ZIP_PASSWORD_REQUIRED: 该 ZIP 压缩包已加密，请输入解压密码");
+    }
+
+    private static void listZipEncrypted(File archive, List<EntryInfo> out, File keyArchive) throws IOException {
+        List<FileHeader> headers = zip4jHeaders(archive);
+        resolveZipPassword(archive, headers, keyArchive, null);
+        for (FileHeader h : headers) {
+            if (h == null) continue;
+            String n = normEntryName(h.getFileName());
+            if (n.isEmpty()) continue;
+            EntryInfo e = new EntryInfo();
+            boolean dir = h.isDirectory() || n.endsWith("/");
+            if (dir) {
+                if (!n.endsWith("/")) n = n + "/";
+                e.isDir = true;
+                e.size = 0;
+            } else {
+                e.isDir = false;
+                e.size = h.getUncompressedSize();
+            }
+            e.name = n;
+            out.add(e);
+        }
+    }
+
+    private static String unzipZip4j(File archive, File destDir, Progress p, Set<String> selected, String password, File keyArchive) throws IOException {
+        List<FileHeader> headers = zip4jHeaders(archive);
+        String pwd = resolveZipPassword(archive, headers, keyArchive, password);
+        net.lingala.zip4j.ZipFile zf = new net.lingala.zip4j.ZipFile(archive, pwd.toCharArray());
+        try {
+            zf.setCharset(StandardCharsets.UTF_8);
+            long total = 0;
+            for (FileHeader h : headers) {
+                if (h == null || h.isDirectory()) continue;
+                String raw = h.getFileName();
+                if (selected != null && !wanted(raw, selected)) continue;
+                if (h.getUncompressedSize() > 0) total += h.getUncompressedSize();
+            }
+            if (total <= 0) total = Math.max(1, archive.length());
+            long[] written = {0};
+            int count = 0;
+            long lastReport = 0;
+            for (FileHeader h : headers) {
+                if (h == null) continue;
+                String rawName = h.getFileName();
+                if (rawName == null || rawName.isEmpty()) continue;
+                if (selected != null && !wanted(rawName, selected)) continue;
+                String norm = normEntryName(rawName);
+                if (norm.isEmpty()) continue;
+                File out = safeChild(destDir, norm);
+                if (out == null) continue;
+                if (h.isDirectory() || norm.endsWith("/")) {
+                    out.mkdirs();
+                    continue;
+                }
+                File parent = out.getParentFile();
+                if (parent != null && !parent.exists()) parent.mkdirs();
+                try (InputStream in = zf.getInputStream(h);
+                     OutputStream os = new BufferedOutputStream(new FileOutputStream(out))) {
+                    byte[] buf = new byte[64 * 1024];
+                    int r;
+                    while ((r = in.read(buf)) > 0) {
+                        os.write(buf, 0, r);
+                        written[0] += r;
+                        if (p != null && System.currentTimeMillis() - lastReport > 80) {
+                            lastReport = System.currentTimeMillis();
+                            p.onProgress("正在解压第 " + (count + 1) + " 个文件…", Math.min(total, written[0]), total);
+                        }
+                    }
+                }
+                count++;
+                if (p != null) {
+                    lastReport = System.currentTimeMillis();
+                    p.onProgress("正在解压第 " + count + " 个文件…", Math.min(total, written[0]), total);
+                }
+            }
+            if (p != null) p.onProgress("解压完成", 1, 1);
+            return null;
+        } catch (Throwable t) {
+            String low = t.getMessage() == null ? "" : t.getMessage().toLowerCase(Locale.ROOT);
+            if (low.contains("wrong password") || low.contains("password") || low.contains("encrypt")) {
+                return "密码错误：输入的密码无法解密该 ZIP 压缩包，请重新输入";
+            }
+            if (t instanceof IOException) throw (IOException) t;
+            throw new IOException(t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage(), t);
+        } finally {
+            try { zf.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static String unzip(File archive, File destDir, Progress p, String password, File keyArchive) throws IOException {
+        if (zip4jEncrypted(archive)) return unzipZip4j(archive, destDir, p, null, password, keyArchive);
         long total = Math.max(1, archive.length());
         Charset fallback = Charset.forName("GBK");
         CountingInputStream cis = new CountingInputStream(new FileInputStream(archive));
@@ -781,64 +952,382 @@ public class ZipUtil {
         }
     }
 
-    // ---------------- 压缩 zip ----------------
+    // ---------------- 压缩 zip / 7z / tar / tar.gz（支持密码与分卷） ----------------
 
     public static String zip(List<File> sources, File outZip, Progress p) {
-        File tmp = new File(outZip.getAbsolutePath() + ".tmp");
+        return compress(sources, outZip, "zip", null, 0, p);
+    }
+
+    /**
+     * 创建压缩包。
+     * format: zip / 7z / tar / tar.gz；password 为空表示不加密（ZIP 与 7Z 使用 AES-256 加密）；
+     * splitBytes > 0 时按该字节数切成 .001、.002… 分卷。返回 null 表示成功，否则为中文错误信息。
+     */
+    public static String compress(List<File> sources, File outArchive, String format, String password, long splitBytes, Progress p) {
+        if (sources == null || sources.isEmpty()) return "没有要压缩的文件";
+        String fmt = format == null ? "zip" : format.toLowerCase(Locale.ROOT);
+        if ("tgz".equals(fmt)) fmt = "tar.gz";
+        final String fFmt = fmt;
+        String pwd = password == null ? "" : password;
+        if (!pwd.isEmpty() && ("tar".equals(fmt) || "tar.gz".equals(fmt))) {
+            return "TAR / TAR.GZ 不支持密码，请改用 ZIP 或 7Z";
+        }
+        boolean encrypted = !pwd.isEmpty() && ("zip".equals(fmt) || "7z".equals(fmt));
         long total = 0;
-        for (File f : sources) total += walkSize(f);
+        for (File f : sources) if (f != null) total += walkSize(f);
         if (total <= 0) total = 1;
+        File parent = outArchive.getParentFile();
+        if (parent != null && !parent.exists()) parent.mkdirs();
+        File singleTmp = new File(outArchive.getAbsolutePath() + ".tmp");
+        if (singleTmp.exists()) singleTmp.delete();
         long[] written = {0};
+        final long fTotal = total;
         try {
-            if (outZip.getParentFile() != null && !outZip.getParentFile().exists()) outZip.getParentFile().mkdirs();
-            try (ZipOutputStream zos = new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(tmp)), StandardCharsets.UTF_8)) {
-                byte[] buf = new byte[64 * 1024];
-                for (File f : sources) {
-                    addToZip(zos, f, f.getName(), buf, p, written, total);
+            if ("zip".equals(fFmt)) {
+                compressZip(sources, singleTmp, encrypted ? pwd : null, p, written, fTotal);
+            } else if ("7z".equals(fFmt)) {
+                compress7z(sources, singleTmp, encrypted ? pwd : null, p, written, fTotal);
+            } else if ("tar".equals(fFmt)) {
+                compressTar(sources, singleTmp, false, p, written, fTotal);
+            } else if ("tar.gz".equals(fFmt)) {
+                compressTar(sources, singleTmp, true, p, written, fTotal);
+            } else {
+                return "不支持的压缩格式: " + format;
+            }
+            if (splitBytes > 0) {
+                String err = splitArchive(singleTmp, outArchive, splitBytes, p);
+                singleTmp.delete();
+                if (err != null) return err;
+                if (outArchive.exists()) outArchive.delete();
+                if (p != null) p.onProgress("分卷压缩完成", 1, 1);
+            } else {
+                if (outArchive.exists()) outArchive.delete();
+                if (!singleTmp.renameTo(outArchive)) {
+                    singleTmp.delete();
+                    return "无法写入目标文件";
                 }
+                if (p != null) p.onProgress("压缩完成", fTotal, fTotal);
             }
-            if (outZip.exists()) outZip.delete();
-            if (!tmp.renameTo(outZip)) {
-                tmp.delete();
-                return "无法写入目标文件";
-            }
-            if (p != null) p.onProgress("压缩完成", total, total);
             return null;
         } catch (Exception e) {
-            tmp.delete();
+            try { singleTmp.delete(); } catch (Throwable ignored) {}
             String m = e.getMessage();
             return "压缩失败: " + (m == null ? e.getClass().getSimpleName() : m);
         }
     }
 
-    private static void addToZip(ZipOutputStream zos, File f, String entryName, byte[] buf, Progress p, long[] written, long total) throws IOException {
+    private static class ProgressInputStream extends FilterInputStream {
+        private final String entryName;
+        private final Progress p;
+        private final long[] written;
+        private final long total;
+        private long lastPost;
+
+        ProgressInputStream(InputStream in, String entryName, Progress p, long[] written, long total) {
+            super(in);
+            this.entryName = entryName;
+            this.p = p;
+            this.written = written;
+            this.total = Math.max(1, total);
+        }
+
+        private void tick(int n) {
+            if (n <= 0) return;
+            written[0] += n;
+            if (p != null && System.currentTimeMillis() - lastPost > 80) {
+                lastPost = System.currentTimeMillis();
+                p.onProgress("正在压缩 " + entryName, Math.min(total, written[0]), total);
+            }
+        }
+
+        @Override
+        public int read() throws IOException {
+            int r = super.read();
+            if (r >= 0) tick(1);
+            return r;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            int r = super.read(b, off, len);
+            tick(r);
+            return r;
+        }
+    }
+
+    private static ZipParameters zipEntryParams(String entryName, boolean encrypt) {
+        ZipParameters zp = new ZipParameters();
+        zp.setCompressionMethod(CompressionMethod.DEFLATE);
+        zp.setCompressionLevel(CompressionLevel.NORMAL);
+        zp.setFileNameInZip(entryName);
+        if (encrypt) {
+            zp.setEncryptFiles(true);
+            zp.setEncryptionMethod(EncryptionMethod.AES);
+            zp.setAesKeyStrength(AesKeyStrength.KEY_STRENGTH_256);
+            zp.setAesVersion(AesVersion.TWO);
+        }
+        return zp;
+    }
+
+    private static void compressZip(List<File> sources, File out, String password, Progress p, long[] written, long total) throws Exception {
+        if (out.exists()) out.delete();
+        char[] pwd = password == null || password.isEmpty() ? null : password.toCharArray();
+        net.lingala.zip4j.ZipFile zf = pwd == null ? new net.lingala.zip4j.ZipFile(out) : new net.lingala.zip4j.ZipFile(out, pwd);
+        try {
+            zf.setCharset(StandardCharsets.UTF_8);
+            for (File f : sources) {
+                if (f != null) addZip4jSource(zf, f, f.getName(), pwd != null, p, written, total);
+            }
+        } finally {
+            try { zf.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static void addZip4jSource(net.lingala.zip4j.ZipFile zf, File f, String entryName, boolean encrypt, Progress p, long[] written, long total) throws Exception {
         if (f.isDirectory()) {
-            if (!entryName.endsWith("/")) entryName = entryName + "/";
-            zos.putNextEntry(new ZipEntry(entryName));
-            zos.closeEntry();
+            String dirName = entryName.endsWith("/") ? entryName : entryName + "/";
+            ZipParameters dp = new ZipParameters();
+            dp.setCompressionMethod(CompressionMethod.STORE);
+            dp.setFileNameInZip(dirName);
+            zf.addStream(new ByteArrayInputStream(new byte[0]), dp);
             File[] children = f.listFiles();
             if (children != null) {
+                Collections.sort(Arrays.asList(children), new Comparator<File>() {
+                    @Override
+                    public int compare(File a, File b) {
+                        return a.getName().compareToIgnoreCase(b.getName());
+                    }
+                });
                 for (File c : children) {
-                    addToZip(zos, c, entryName + c.getName(), buf, p, written, total);
+                    if (c != null) addZip4jSource(zf, c, dirName + c.getName(), encrypt, p, written, total);
                 }
             }
         } else {
-            zos.putNextEntry(new ZipEntry(entryName));
-            long last = 0;
-            try (InputStream in = new FileInputStream(f)) {
+            ZipParameters fp = zipEntryParams(entryName, encrypt);
+            fp.setLastModifiedFileTime(f.lastModified());
+            try (InputStream in = new ProgressInputStream(new BufferedInputStream(new FileInputStream(f)),
+                    f.getName(), p, written, total)) {
+                zf.addStream(in, fp);
+            }
+            if (p != null) p.onProgress("正在压缩 " + f.getName(), Math.min(total, written[0]), total);
+        }
+    }
+
+    private static void compress7z(List<File> sources, File out, String password, Progress p, long[] written, long total) throws Exception {
+        if (out.exists()) out.delete();
+        char[] pwd = password == null || password.isEmpty() ? null : password.toCharArray();
+        try (SevenZOutputFile sz = new SevenZOutputFile(out, pwd)) {
+            sz.setContentCompression(SevenZMethod.LZMA2);
+            for (File f : sources) {
+                if (f != null) add7zSource(sz, f, f.getName(), p, written, total);
+            }
+        }
+    }
+
+    private static void add7zSource(SevenZOutputFile sz, File f, String entryName, Progress p, long[] written, long total) throws IOException {
+        if (f.isDirectory()) {
+            SevenZArchiveEntry e = sz.createArchiveEntry(f, entryName);
+            sz.putArchiveEntry(e);
+            sz.closeArchiveEntry();
+            File[] children = f.listFiles();
+            if (children != null) {
+                Collections.sort(Arrays.asList(children), new Comparator<File>() {
+                    @Override
+                    public int compare(File a, File b) {
+                        return a.getName().compareToIgnoreCase(b.getName());
+                    }
+                });
+                for (File c : children) {
+                    if (c != null) add7zSource(sz, c, entryName + "/" + c.getName(), p, written, total);
+                }
+            }
+        } else {
+            SevenZArchiveEntry e = sz.createArchiveEntry(f, entryName);
+            sz.putArchiveEntry(e);
+            try (InputStream in = new BufferedInputStream(new FileInputStream(f))) {
+                byte[] buf = new byte[64 * 1024];
                 int r;
+                long lastPost = 0;
                 while ((r = in.read(buf)) > 0) {
-                    zos.write(buf, 0, r);
+                    sz.write(buf, 0, r);
                     written[0] += r;
-                    if (p != null && System.currentTimeMillis() - last > 80) {
-                        last = System.currentTimeMillis();
-                        p.onProgress("正在压缩 " + entryName, written[0], total);
+                    if (p != null && System.currentTimeMillis() - lastPost > 80) {
+                        lastPost = System.currentTimeMillis();
+                        p.onProgress("正在压缩 " + entryName, Math.min(total, written[0]), total);
                     }
                 }
             }
-            zos.closeEntry();
-            if (p != null) p.onProgress("正在压缩 " + entryName, written[0], total);
+            sz.closeArchiveEntry();
+            if (p != null) p.onProgress("正在压缩 " + entryName, Math.min(total, written[0]), total);
         }
+    }
+
+    private static void compressTar(List<File> sources, File out, boolean gzip, Progress p, long[] written, long total) throws Exception {
+        if (out.exists()) out.delete();
+        OutputStream raw = new BufferedOutputStream(new FileOutputStream(out));
+        OutputStream target = gzip ? new GzipCompressorOutputStream(raw) : raw;
+        try {
+            for (File f : sources) {
+                if (f != null) addTarSource(target, f, f.getName(), p, written, total);
+            }
+            target.write(new byte[1024]); // 两个全零块表示归档结束
+            target.flush();
+        } finally {
+            target.close();
+        }
+    }
+
+    private static void addTarSource(OutputStream os, File f, String entryName, Progress p, long[] written, long total) throws IOException {
+        if (f.isDirectory()) {
+            String dirName = entryName.endsWith("/") ? entryName : entryName + "/";
+            writeTarEntry(os, dirName, 0, f.lastModified() / 1000L, (byte) '5');
+            File[] children = f.listFiles();
+            if (children != null) {
+                Collections.sort(Arrays.asList(children), new Comparator<File>() {
+                    @Override
+                    public int compare(File a, File b) {
+                        return a.getName().compareToIgnoreCase(b.getName());
+                    }
+                });
+                for (File c : children) {
+                    if (c != null) addTarSource(os, c, dirName + c.getName(), p, written, total);
+                }
+            }
+        } else {
+            long size = f.length();
+            writeTarEntry(os, entryName, size, f.lastModified() / 1000L, (byte) '0');
+            long sent = 0;
+            try (InputStream in = new BufferedInputStream(new FileInputStream(f))) {
+                byte[] buf = new byte[64 * 1024];
+                int r;
+                long lastPost = 0;
+                while ((r = in.read(buf)) > 0) {
+                    os.write(buf, 0, r);
+                    sent += r;
+                    written[0] += r;
+                    if (p != null && System.currentTimeMillis() - lastPost > 80) {
+                        lastPost = System.currentTimeMillis();
+                        p.onProgress("正在压缩 " + entryName, Math.min(total, written[0]), total);
+                    }
+                }
+            }
+            long pad = (512 - (sent % 512)) % 512;
+            if (pad > 0) os.write(new byte[(int) pad]);
+            if (p != null) p.onProgress("正在压缩 " + entryName, Math.min(total, written[0]), total);
+        }
+    }
+
+    private static void writeTarEntry(OutputStream os, String entryName, long size, long mtime, byte type) throws IOException {
+        byte[] nameBytes = entryName.getBytes(StandardCharsets.UTF_8);
+        byte[] headerName;
+        if (nameBytes.length > 100) {
+            byte[] longName = (entryName + "\0").getBytes(StandardCharsets.UTF_8);
+            writeTarHeaderBlock(os, "././@LongLink".getBytes(StandardCharsets.UTF_8), longName.length, 0L, (byte) 'L');
+            os.write(longName);
+            long lp = (512 - (longName.length % 512)) % 512;
+            if (lp > 0) os.write(new byte[(int) lp]);
+            headerName = Arrays.copyOf(nameBytes, 100);
+        } else {
+            headerName = nameBytes;
+        }
+        writeTarHeaderBlock(os, headerName, size, mtime, type);
+    }
+
+    private static void writeTarHeaderBlock(OutputStream os, byte[] name, long size, long mtime, byte type) throws IOException {
+        byte[] h = new byte[512];
+        System.arraycopy(name, 0, h, 0, Math.min(name.length, 100));
+        putTarOctal(h, 100, 8, type == '5' ? 0755L : 0644L);
+        putTarOctal(h, 108, 8, 0L);
+        putTarOctal(h, 116, 8, 0L);
+        putTarOctal(h, 124, 12, size);
+        putTarOctal(h, 136, 12, mtime);
+        for (int i = 148; i < 156; i++) h[i] = ' ';
+        h[156] = type;
+        System.arraycopy("ustar\0".getBytes(StandardCharsets.US_ASCII), 0, h, 257, 6);
+        System.arraycopy("00".getBytes(StandardCharsets.US_ASCII), 0, h, 263, 2);
+        System.arraycopy("root".getBytes(StandardCharsets.US_ASCII), 0, h, 265, 4);
+        System.arraycopy("root".getBytes(StandardCharsets.US_ASCII), 0, h, 297, 4);
+        int sum = 0;
+        for (int i = 0; i < 512; i++) sum += (h[i] & 0xFF);
+        String cs = String.format(Locale.ROOT, "%06o", sum);
+        for (int i = 0; i < 6; i++) h[148 + i] = (byte) cs.charAt(i);
+        h[154] = 0;
+        h[155] = ' ';
+        os.write(h);
+    }
+
+    private static void putTarOctal(byte[] h, int off, int len, long value) {
+        String s = Long.toOctalString(Math.max(0L, value));
+        int digits = len - 1;
+        if (s.length() > digits) s = s.substring(s.length() - digits);
+        for (int i = 0; i < digits; i++) {
+            h[off + i] = (byte) (i < digits - s.length() ? '0' : s.charAt(i - (digits - s.length())));
+        }
+        h[off + len - 1] = 0;
+    }
+
+    private static String splitArchive(File single, File outBase, long splitBytes, Progress p) throws IOException {
+        long total = single.length();
+        if (total <= 0) return "压缩结果为空";
+        int count = (int) Math.ceil((double) total / (double) splitBytes);
+        File parent = outBase.getParentFile();
+        String prefix = outBase.getName() + ".";
+        List<File> created = new ArrayList<>();
+        try (InputStream in = new BufferedInputStream(new FileInputStream(single))) {
+            byte[] buf = new byte[64 * 1024];
+            long overall = 0;
+            long lastPost = 0;
+            for (int i = 1; i <= count; i++) {
+                File part = new File(parent, outBase.getName() + String.format(Locale.ROOT, ".%03d", i));
+                created.add(part);
+                long left = Math.min(splitBytes, total - (long) (i - 1) * splitBytes);
+                try (OutputStream os = new BufferedOutputStream(new FileOutputStream(part))) {
+                    while (left > 0) {
+                        int want = (int) Math.min(buf.length, left);
+                        int r = in.read(buf, 0, want);
+                        if (r < 0) break;
+                        os.write(buf, 0, r);
+                        left -= r;
+                        overall += r;
+                        if (p != null && System.currentTimeMillis() - lastPost > 100) {
+                            lastPost = System.currentTimeMillis();
+                            p.onProgress("正在写入分卷 " + part.getName(), overall, total);
+                        }
+                    }
+                    if (left > 0) throw new IOException("分卷写入不完整");
+                }
+            }
+        } catch (Exception e) {
+            for (File f : created) { try { f.delete(); } catch (Throwable ignored) {} }
+            if (e instanceof IOException) throw (IOException) e;
+            throw new IOException(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(), e);
+        }
+        // 清理上次可能留下的更多分卷（如之前切了 4 卷，这次只有 2 卷）
+        try {
+            File[] olds = parent == null ? null : parent.listFiles();
+            if (olds != null) {
+                for (File f : olds) {
+                    String n = f.getName();
+                    if (!n.startsWith(prefix) || n.equals(outBase.getName())) continue;
+                    String tail = n.substring(prefix.length());
+                    if (allDigitsStr(tail)) {
+                        int idx = -1;
+                        try { idx = Integer.parseInt(tail); } catch (Throwable ignored) {}
+                        if (idx > count) { try { f.delete(); } catch (Throwable ignored) {} }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private static boolean allDigitsStr(String s) {
+        if (s == null || s.isEmpty()) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') return false;
+        }
+        return true;
     }
 
     public static long walkSize(File f) {
@@ -919,7 +1408,8 @@ public class ZipUtil {
             File src = ra.file;
             String name = ra.logicalName.toLowerCase(Locale.ROOT);
             if (name.endsWith(".zip") || name.endsWith(".jar")) {
-                listZip(src, out);
+                if (zip4jEncrypted(src)) listZipEncrypted(src, out, archive);
+                else listZip(src, out);
                 return null;
             } else if (name.endsWith(".tar")) {
                 try (InputStream in = new BufferedInputStream(new FileInputStream(src))) {
@@ -971,13 +1461,16 @@ public class ZipUtil {
             return "暂不支持预览该格式（支持 zip / 7z / jar / tar / tar.gz / tgz / gz / rar 及分卷压缩包）";
         } catch (Throwable t) {
             String m = t.getMessage();
-            if (m != null && (m.startsWith("密码错误") || m.startsWith("7Z_PASSWORD_REQUIRED"))) {
+            if (m != null && (m.startsWith("密码错误") || m.contains("_PASSWORD_REQUIRED"))) {
                 return m;
             }
+            String arcLow = archive == null || archive.getName() == null ? "" : archive.getName().toLowerCase(Locale.ROOT);
             if (isPasswordError(m)) {
+                if (arcLow.endsWith(".zip") || arcLow.contains(".zip.") || arcLow.endsWith(".jar")) {
+                    return "ZIP_PASSWORD_REQUIRED: 该 ZIP 压缩包已加密，请输入解压密码";
+                }
                 return "7Z_PASSWORD_REQUIRED: 该压缩包已加密，请输入解压密码";
             }
-            String arcLow = archive == null || archive.getName() == null ? "" : archive.getName().toLowerCase(Locale.ROOT);
             if (arcLow.endsWith(".7z") || arcLow.contains(".7z.")) {
                 return friendly7zError(t);
             }
@@ -1130,7 +1623,9 @@ public class ZipUtil {
             File src = ra.file;
             String name = ra.logicalName.toLowerCase(Locale.ROOT);
             if (name.endsWith(".zip") || name.endsWith(".jar")) {
-                return unzipSelected(src, destDir, selected, p);
+                String err = unzipSelected(src, destDir, selected, p, password, archive);
+                if (err != null && !ra.splitNote.isEmpty()) err = err + "\n" + ra.splitNote;
+                return err;
             } else if (name.endsWith(".tar")) {
                 try (InputStream in = new BufferedInputStream(new FileInputStream(src))) {
                     return untar(in, destDir, p, src.length(), selected);
@@ -1152,11 +1647,13 @@ public class ZipUtil {
             return "暂不支持该格式解压（支持 zip / 7z / rar / tar / tar.gz / tgz / gz 及分卷压缩包）";
         } catch (Throwable t) {
             String m = t.getMessage();
+            if (m != null && (m.startsWith("密码错误") || m.contains("_PASSWORD_REQUIRED"))) return m;
             return "解压失败: " + (m == null ? t.getClass().getSimpleName() : m);
         }
     }
 
-    private static String unzipSelected(File archive, File destDir, Set<String> selected, Progress p) throws IOException {
+    private static String unzipSelected(File archive, File destDir, Set<String> selected, Progress p, String password, File keyArchive) throws IOException {
+        if (zip4jEncrypted(archive)) return unzipZip4j(archive, destDir, p, selected, password, keyArchive);
         long total = Math.max(1, archive.length());
         Charset fallback = Charset.forName("GBK");
         CountingInputStream cis = new CountingInputStream(new FileInputStream(archive));
@@ -1323,20 +1820,45 @@ public class ZipUtil {
         }
     }
 
+    private static boolean sevenZContentPasswordOk(File archive, String pwd) {
+        try (SevenZFile check = openSevenZAttempt(archive, pwd)) {
+            SevenZArchiveEntry e;
+            while ((e = check.getNextEntry()) != null) {
+                if (e.isDirectory() || e.getSize() == 0) continue;
+                byte[] probe = new byte[4096];
+                int r = check.read(probe);
+                if (r < 0) continue;
+                return true;
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     /** 打开 7z；自动按「指定密码 → 本次缓存 → 密码本」顺序尝试，成功后记住密码 */
     private static SevenZFile openSevenZ(File archive, String explicit, File keyArchive) throws IOException {
         File key = keyArchive != null ? keyArchive : archive;
         List<String> candidates = candidatePasswords(key, explicit);
         IOException last = null;
         boolean explicitFailed = false;
-        // 先试无密码（未加密或仅数据加密的包）
+        boolean encrypted = sevenZLooksEncrypted(archive);
+        // 先试无密码：未加密包直接返回；内容加密但文件头未加密的包也必须要求密码
         try {
-            return openSevenZAttempt(archive, null);
+            SevenZFile sz = openSevenZAttempt(archive, null);
+            if (!encrypted) return sz;
+            try { sz.close(); } catch (Throwable ignored) {}
+            last = new IOException("7Z_PASSWORD_REQUIRED: 该 7z 压缩包已加密，请输入解压密码");
         } catch (IOException e) {
             last = e;
         }
         for (String pwd : candidates) {
             try {
+                if (encrypted && !sevenZContentPasswordOk(archive, pwd)) {
+                    last = new IOException("密码错误：密码无法打开该 7z 压缩包，请重新输入");
+                    if (explicit != null && explicit.equals(pwd)) explicitFailed = true;
+                    continue;
+                }
                 SevenZFile sz = openSevenZAttempt(archive, pwd);
                 rememberPassword(key, pwd);
                 return sz;
@@ -1348,11 +1870,10 @@ public class ZipUtil {
         if ((explicit != null && !explicit.isEmpty() && explicitFailed) || !candidates.isEmpty()) {
             throw new IOException("密码错误：密码无法打开该 7z 压缩包，请重新输入", last);
         }
-        boolean encrypted = sevenZLooksEncrypted(archive);
         String msg = last == null ? "" : String.valueOf(last.getMessage()).toLowerCase(Locale.ROOT);
         if (encrypted || msg.contains("password") || msg.contains("encrypt") || msg.contains("corrupt")) {
             if (encrypted) {
-                throw new IOException("7Z_PASSWORD_REQUIRED: 该 7z 分卷已加密（文件名也可能已加密），请输入解压密码", last);
+                throw new IOException("7Z_PASSWORD_REQUIRED: 该 7z 压缩包已加密，请输入解压密码", last);
             }
         }
         throw last == null ? new IOException("7Z_PASSWORD_REQUIRED: 该 7z 压缩包已加密，请输入解压密码") : last;
@@ -1425,6 +1946,31 @@ public class ZipUtil {
         File src = ra.file;
         String name = ra.logicalName.toLowerCase(Locale.ROOT);
         if (name.endsWith(".zip") || name.endsWith(".jar")) {
+            if (zip4jEncrypted(src)) {
+                List<FileHeader> headers = zip4jHeaders(src);
+                String pwd = resolveZipPassword(src, headers, archive, null);
+                net.lingala.zip4j.ZipFile zj = new net.lingala.zip4j.ZipFile(src, pwd.toCharArray());
+                try {
+                    zj.setCharset(StandardCharsets.UTF_8);
+                    for (FileHeader h : headers) {
+                        if (h == null || h.isDirectory()) continue;
+                        if (stripSlash(normEntryName(h.getFileName())).equals(target)) {
+                            try (InputStream in = zj.getInputStream(h)) {
+                                return readLimited(in, maxBytes);
+                            }
+                        }
+                    }
+                    throw new IOException("压缩包内找不到该文件");
+                } catch (IOException ioe) {
+                    String low = ioe.getMessage() == null ? "" : ioe.getMessage().toLowerCase(Locale.ROOT);
+                    if (low.contains("wrong password") || low.contains("password") || low.contains("encrypt")) {
+                        throw new IOException("密码错误：输入的密码无法解密该 ZIP 压缩包，请重新输入", ioe);
+                    }
+                    throw ioe;
+                } finally {
+                    try { zj.close(); } catch (Throwable ignored) {}
+                }
+            }
             ZipFile zf = null;
             Throwable zipErr = null;
             try {

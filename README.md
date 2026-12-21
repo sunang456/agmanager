@@ -4,7 +4,7 @@
   <img src="assets/icon.png" alt="AG管理器应用图标" width="240" height="240">
 </p>
 
-> **v1.9.38** · 包名 `com.cxfile.manager` · minSdk 26 / targetSdk 34
+> **v1.9.39** · 包名 `com.cxfile.manager` · minSdk 26 / targetSdk 34
 >
 > 一款纯 Java、无 AndroidX 依赖的安卓文件管理器：默认九宫格开屏，支持单列表 / 双列表 / 九宫格，内置压缩包预览与解压、SMB / FTP / FTPS / WebDAV、Shizuku 受限目录访问、回收站、批量改名与属性查看。
 
@@ -26,9 +26,10 @@
   - 搜索确认后结果直接显示在当前窗格（九宫格 / 单列表 / 双列表一致），窗格顶部信息卡变为搜索结果统计卡：总大小、文件夹数、文件数、总项数，以及最早、最晚创建日期，并显示当前过滤条件摘要；结果同样带缩略图与真实文件名（不再退化为 Emoji 或乱码），点击直接打开（图片进查看器、视频 / 音频进播放器、文档走内置查看器、文件夹进目录），左右切换与播放列表使用本次搜索匹配结果；长按可勾选，右上角「⋮」提供属性与所在位置定位高亮。底栏「返回」或系统返回键退出搜索结果回到原目录，「搜索」可再次打开筛选弹窗。
 - **压缩包预览与解压**
   - 支持 zip / jar / 7z / tar / tar.gz / tgz / gz / rar（含 **RAR5**）预览、按勾选解压和整包解压，包内图片、文本可直接预览，压缩包内容在窗格内展示。
-  - 解压引擎：**7-Zip 格式由 Apache Commons Compress + XZ for Java 处理**；zip/tar/gzip 由 Commons Compress 处理；**RAR/RAR5 由 junrar 8.1.2 处理**；压缩使用 zip。
+  - 解压引擎：**7-Zip 格式由 Apache Commons Compress + XZ for Java 处理**；zip/tar/gzip 由 Commons Compress 处理；**RAR/RAR5 由 junrar 8.1.2 处理**；ZIP 压缩与 AES-256 加密由 zip4j 2.11.5 处理。
+  - **压缩**：勾选文件 / 文件夹后点「压缩」，可选 `.zip`、`.7z`、`.tar`、`.tar.gz` 四种格式；ZIP / 7Z 可设置压缩密码（AES-256 加密），TAR / TAR.GZ 不支持密码；支持分卷压缩（不分卷 / 10 MB / 50 MB / 100 MB / 500 MB），分卷命名为 `xxx.zip.001`、`xxx.7z.001` 等。
+  - 加密 ZIP（AES / ZipCrypto）、加密 7z 与加密 RAR（含分卷）预览或解压时会弹出直角密码框，支持从密码本选择；输入正确后本次会话记住密码；删除密码管理中的密码会同步清理缓存。
   - 支持 zip-slip 路径穿越防护；SMB 上的 zip 可直接在线读取并按需解压。
-  - 加密压缩包暂不支持输入密码。
 - **局域网与网络存储**
   - SMB 2/3（jcifs-ng，含局域网扫描）、FTP、FTPS（显式 TLS）、WebDAV（HTTP / HTTPS）。
   - 网络位置统一管理，支持网络目录浏览、复制粘贴上传、新建、重命名、删除、压缩 / 解压。
@@ -60,7 +61,7 @@
 ```bash
 chmod +x build.sh
 ./build.sh
-# 产物：build/agmanager-v1.9.38.apk
+# 产物：build/agmanager-v1.9.39.apk
 ```
 
 构建流程：`aapt2 compile/link → javac → D8 (tools/r8-9.6.3.jar) → zip 打包 dex + LibVLC so → zipalign → apksigner`。
@@ -77,14 +78,15 @@ chmod +x build.sh
 
 ## 下载
 
-- GitHub Releases 提供打包好的 APK：[AGManager-v1.9.38.apk](https://github.com/sunang456/agmanager/releases/download/v1.9.38/AGManager-v1.9.38.apk)（[Release 页面](https://github.com/sunang456/agmanager/releases/tag/v1.9.38)）。
+- GitHub Releases 提供打包好的 APK：[AGManager-v1.9.39.apk](https://github.com/sunang456/agmanager/releases/download/v1.9.39/AGManager-v1.9.39.apk)（[Release 页面](https://github.com/sunang456/agmanager/releases/tag/v1.9.39)）。
 - 仓库只保存源码与离线依赖，不包含正式签名私钥。
 
 ## 第三方组件
 
 | 组件 | 版本 | 用途 | 上游 / 许可证 |
 | --- | --- | --- | --- |
-| Apache Commons Compress | 1.26.2 | zip / 7z / tar / gzip 读写 | https://commons.apache.org/proper/commons-compress/ |
+| Apache Commons Compress | 1.26.2 | 7z / tar / gzip 读写 | https://commons.apache.org/proper/commons-compress/ |
+| zip4j | 2.11.5 | ZIP / AES-256 加密压缩与解压 | https://github.com/srikanthmanda/zip4j |
 | Apache Commons IO | 2.16.1 | IO 工具 | https://commons.apache.org/proper/commons-io/ |
 | XZ for Java | 1.9 | 7z 的 LZMA/XZ 支持 | https://tukaani.org/xz/java.html |
 | junrar | 8.1.2 | RAR / RAR5 解压 | https://github.com/junrar/junrar |
@@ -103,7 +105,7 @@ chmod +x build.sh
 
 ## 历史更新记录
 
-## v1.9.38（2026-12-21）
+## v1.9.39（2026-12-21）
 - 修复删除密码管理里的密码后，本次会话缓存仍保留旧密码导致压缩包继续自动解压的安全问题：删除或修改密码时立即清理对应会话缓存并同步密码本。
 
 ## v1.9.37（2026-12-21）

@@ -96,11 +96,11 @@ public class FileItem {
         }
     }
 
-    /** 是否为分卷压缩包文件名：.7z.001 / .zip.001 / .rar.001 / .z01 / .part1.rar / .r00 */
+    /** 是否为分卷压缩包文件名：.7z.001 / .zip.001 / .rar.001 / .tar.gz.001 / .z01 / .part1.rar / .r00 */
     public static boolean isSplitArchiveName(String name) {
         if (name == null) return false;
         String n = name.toLowerCase(Locale.ROOT);
-        String[] bases = {".7z.", ".zip.", ".rar."};
+        String[] bases = {".tar.gz.", ".tar.", ".tgz.", ".7z.", ".zip.", ".rar."};
         for (String b : bases) {
             int i = n.lastIndexOf(b);
             if (i >= 0) {

@@ -6555,56 +6555,281 @@ public class MainActivity extends Activity implements Pane.Host {
             Ui.toast(this, "需要至少一个窗格位于本地文件夹，压缩包才能保存到本地");
             return;
         }
-        String defName;
+        String defBase;
         if (sel.size() == 1) {
             String n = sel.get(0).name;
             int dot = n.lastIndexOf('.');
             if (dot > 0 && !sel.get(0).isDir) n = n.substring(0, dot);
-            defName = n + ".zip";
+            defBase = n;
         } else {
-            defName = "压缩包_" + System.currentTimeMillis() % 100000 + ".zip";
+            defBase = "压缩包_" + System.currentTimeMillis() % 100000;
         }
         final File fDestDir = destDir;
-        inputDialog("压缩到 " + destDir.getAbsolutePath(), defName, new OnInput() {
+        final String[] fmtNames = {"zip", "7z", "tar", "tar.gz"};
+        final String[] fmtLabels = {".zip", ".7z", ".tar", ".tar.gz"};
+        final long MB = 1024L * 1024L;
+        final long[] splitBytes = {0L, 10L * MB, 50L * MB, 100L * MB, 500L * MB};
+        final String[] splitLabels = {"不分卷", "10 MB", "50 MB", "100 MB", "500 MB"};
+        final int[] fmtIdx = {0};
+        final int[] splitIdx = {0};
+
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(Ui.dp(this, 2), Ui.dp(this, 6), Ui.dp(this, 2), Ui.dp(this, 4));
+
+        final EditText nameEt = addBatchEdit(body, "文件名（不含后缀）", "输入压缩包名称");
+        nameEt.setText(defBase);
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = Ui.dp(this, 10);
+        body.addView(makeDialogLabel("压缩格式 / 后缀"), lp);
+        LinearLayout fmtRow = new LinearLayout(this);
+        fmtRow.setOrientation(LinearLayout.HORIZONTAL);
+        final TextView[] fmtBtns = new TextView[fmtLabels.length];
+        for (int i = 0; i < fmtLabels.length; i++) {
+            final int which = i;
+            TextView btn = new TextView(this);
+            btn.setText(fmtLabels[i]);
+            btn.setTextSize(12f);
+            btn.setGravity(Gravity.CENTER);
+            btn.setSingleLine(true);
+            btn.setPadding(Ui.dp(this, 3), Ui.dp(this, 9), Ui.dp(this, 3), Ui.dp(this, 9));
+            btn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    fmtIdx[0] = which;
+                }
+            });
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) blp.leftMargin = Ui.dp(this, 4);
+            fmtRow.addView(btn, blp);
+            fmtBtns[i] = btn;
+        }
+        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        flp.topMargin = Ui.dp(this, 4);
+        body.addView(fmtRow, flp);
+
+        final EditText pwdEt = addBatchEdit(body, "压缩密码（可选）", "留空不加密；ZIP / 7Z 使用 AES-256 加密");
+        pwdEt.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = Ui.dp(this, 10);
+        body.addView(makeDialogLabel("分卷大小"), slp);
+        LinearLayout splitRow = new LinearLayout(this);
+        splitRow.setOrientation(LinearLayout.HORIZONTAL);
+        final TextView[] splitBtns = new TextView[splitLabels.length];
+        for (int i = 0; i < splitLabels.length; i++) {
+            final int which = i;
+            TextView btn = new TextView(this);
+            btn.setText(splitLabels[i]);
+            btn.setTextSize(11.5f);
+            btn.setGravity(Gravity.CENTER);
+            btn.setSingleLine(true);
+            btn.setPadding(Ui.dp(this, 1), Ui.dp(this, 9), Ui.dp(this, 1), Ui.dp(this, 9));
+            btn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    splitIdx[0] = which;
+                }
+            });
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) blp.leftMargin = Ui.dp(this, 3);
+            splitRow.addView(btn, blp);
+            splitBtns[i] = btn;
+        }
+        LinearLayout.LayoutParams srlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        srlp.topMargin = Ui.dp(this, 4);
+        body.addView(splitRow, srlp);
+
+        final TextView preview = subNote("");
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        plp.topMargin = Ui.dp(this, 10);
+        body.addView(preview, plp);
+
+        final Runnable refresh = new Runnable() {
             @Override
-            public void onInput(String name) {
-                if (name == null || name.trim().isEmpty()) return;
-                String zipName = name.trim();
-                if (!zipName.toLowerCase(Locale.ROOT).endsWith(".zip")) zipName += ".zip";
-                final String fZipName = zipName;
-                final File outZip = new File(fDestDir, fZipName);
-                runTask("正在压缩", true, "已创建压缩包: " + outZip.getAbsolutePath(), new Task() {
-                    @Override
-                    public String run(ZipUtil.Progress p) {
-                        try {
-                            boolean hasSmb = false;
-                            for (FileItem it : sel) if (it.isNet()) hasSmb = true;
-                            List<File> sources = new ArrayList<>();
-                            if (hasSmb) {
-                                File tmp = new File(getCacheDir(), "zip_tmp_" + System.currentTimeMillis());
-                                tmp.mkdirs();
-                                for (FileItem it : sel) {
-                                    String e = copyToLocal(it, tmp, p);
-                                    if (e != null) return e;
-                                    sources.add(new File(tmp, it.name));
-                                }
-                            } else {
-                                for (FileItem it : sel) sources.add(new File(it.path));
-                            }
-                            return ZipUtil.zip(sources, outZip, p);
-                        } catch (Throwable t) {
-                            return "压缩失败: " + t.getMessage();
+            public void run() {
+                for (int i = 0; i < fmtBtns.length; i++) styleCompressOption(fmtBtns[i], i == fmtIdx[0]);
+                for (int i = 0; i < splitBtns.length; i++) styleCompressOption(splitBtns[i], i == splitIdx[0]);
+                boolean canEncrypt = fmtIdx[0] == 0 || fmtIdx[0] == 1;
+                pwdEt.setEnabled(canEncrypt);
+                pwdEt.setAlpha(canEncrypt ? 1f : 0.45f);
+                pwdEt.setHint(canEncrypt ? "留空不加密；ZIP / 7Z 使用 AES-256 加密" : "TAR / TAR.GZ 不支持密码，请选择 ZIP 或 7Z");
+                String base = nameEt.getText() == null ? "" : nameEt.getText().toString().trim();
+                if (base.isEmpty()) {
+                    preview.setText("将创建：请输入文件名");
+                } else {
+                    String outName = base + fmtLabels[fmtIdx[0]];
+                    if (splitIdx[0] > 0) {
+                        preview.setText("将创建：" + outName + ".001 ～ …（分卷，每卷 " + splitLabels[splitIdx[0]] + "）");
+                    } else {
+                        preview.setText("将创建：" + outName);
+                    }
+                    if (canEncrypt && pwdEt.getText() != null && pwdEt.getText().length() > 0) {
+                        preview.setText(preview.getText() + "\n已设置密码：" + (fmtIdx[0] == 0 ? "ZIP" : "7Z") + " AES-256 加密");
+                    } else if (!canEncrypt) {
+                        preview.setText(preview.getText() + "\n当前格式不支持密码");
+                    }
+                }
+            }
+        };
+        nameEt.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) { refresh.run(); }
+        });
+        pwdEt.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) { refresh.run(); }
+        });
+        for (final TextView btn : fmtBtns) {
+            btn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    for (int i = 0; i < fmtBtns.length; i++) {
+                        if (fmtBtns[i] == v) {
+                            fmtIdx[0] = i;
+                            break;
                         }
                     }
-                }, new Runnable() {
-                    @Override
-                    public void run() {
-                        active.adapter.clearSelection();
-                        reloadPanes();
+                    refresh.run();
+                }
+            });
+        }
+        for (final TextView btn : splitBtns) {
+            btn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    for (int i = 0; i < splitBtns.length; i++) {
+                        if (splitBtns[i] == v) {
+                            splitIdx[0] = i;
+                            break;
+                        }
                     }
-                });
+                    refresh.run();
+                }
+            });
+        }
+        refresh.run();
+
+        LinearLayout row = modalButtonRow(
+                modalButton("取消", false, new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        closeModalInput();
+                    }
+                }),
+                modalButton("开始压缩", true, new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        String base = nameEt.getText() == null ? "" : nameEt.getText().toString().trim();
+                        if (base.isEmpty()) {
+                            Ui.toast(MainActivity.this, "请输入压缩包名称");
+                            return;
+                        }
+                        if (base.contains("/") || base.contains("\\")) {
+                            Ui.toast(MainActivity.this, "文件名不能包含 / 或 \\");
+                            return;
+                        }
+                        String low = base.toLowerCase(Locale.ROOT);
+                        for (String ex : fmtLabels) {
+                            if (low.endsWith(ex)) {
+                                base = base.substring(0, base.length() - ex.length());
+                                low = base.toLowerCase(Locale.ROOT);
+                                break;
+                            }
+                        }
+                        if (base.isEmpty()) {
+                            Ui.toast(MainActivity.this, "请输入压缩包名称");
+                            return;
+                        }
+                        final int fi = fmtIdx[0];
+                        final String fmt = fmtNames[fi];
+                        final String pwd = pwdEt.getText() == null ? "" : pwdEt.getText().toString();
+                        if (!pwd.isEmpty() && ("tar".equals(fmt) || "tar.gz".equals(fmt))) {
+                            Ui.toast(MainActivity.this, "TAR / TAR.GZ 不支持密码，请选择 ZIP 或 7Z");
+                            return;
+                        }
+                        final File out = new File(fDestDir, base + fmtLabels[fi]);
+                        if (compressTargetExists(out)) {
+                            Ui.toast(MainActivity.this, "已存在同名压缩包或分卷，请换一个名称");
+                            return;
+                        }
+                        final long fSplit = splitBytes[splitIdx[0]];
+                        closeModalInput();
+                        final String doneMsg = fSplit > 0
+                                ? "已创建分卷压缩包: " + out.getAbsolutePath() + ".001 等"
+                                : "已创建压缩包: " + out.getAbsolutePath();
+                        runTask("正在压缩", true, doneMsg, new Task() {
+                            @Override
+                            public String run(ZipUtil.Progress p) {
+                                try {
+                                    boolean hasSmb = false;
+                                    for (FileItem it : sel) if (it.isNet()) hasSmb = true;
+                                    List<File> sources = new ArrayList<>();
+                                    if (hasSmb) {
+                                        File tmp = new File(getCacheDir(), "zip_tmp_" + System.currentTimeMillis());
+                                        tmp.mkdirs();
+                                        for (FileItem it : sel) {
+                                            String e = copyToLocal(it, tmp, p);
+                                            if (e != null) return e;
+                                            sources.add(new File(tmp, it.name));
+                                        }
+                                    } else {
+                                        for (FileItem it : sel) sources.add(new File(it.path));
+                                    }
+                                    return ZipUtil.compress(sources, out, fmt, pwd, fSplit, p);
+                                } catch (Throwable t) {
+                                    String m = t.getMessage();
+                                    return "压缩失败: " + (m == null ? t.getClass().getSimpleName() : m);
+                                }
+                            }
+                        }, new Runnable() {
+                            @Override
+                            public void run() {
+                                active.adapter.clearSelection();
+                                reloadPanes();
+                            }
+                        });
+                    }
+                }));
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.topMargin = Ui.dp(this, 14);
+        body.addView(row, rlp);
+        FrameLayout overlay = Ui.angularDialog(this, "压缩到 " + destDir.getAbsolutePath(), body, 0.94f, new Runnable() {
+            @Override
+            public void run() {
+                closeModalInput();
             }
-        });
+        }, false);
+        showModalOverlay(overlay);
+    }
+
+    private void styleCompressOption(TextView v, boolean selected) {
+        if (v == null) return;
+        v.setTextColor(selected ? 0xFFFFFFFF : Ui.COLOR_TEXT);
+        v.setTypeface(selected ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        if (selected) {
+            v.setBackground(Ui.roundBg(Ui.COLOR_PRIMARY, Ui.COLOR_PRIMARY_DARK, 0, this));
+        } else {
+            v.setBackground(Ui.roundBg(Ui.COLOR_BG, Ui.COLOR_DIVIDER, 0, this));
+        }
+    }
+
+    private boolean compressTargetExists(File base) {
+        if (base == null) return false;
+        if (base.exists()) return true;
+        File parent = base.getParentFile();
+        if (parent == null) return false;
+        String prefix = base.getName() + ".";
+        File[] fs = parent.listFiles();
+        if (fs == null) return false;
+        for (File f : fs) {
+            String n = f.getName();
+            if (n.startsWith(prefix) && allDigitsStr(n.substring(prefix.length()))) return true;
+        }
+        return false;
     }
 
     private static boolean allDigitsStr(String s) {

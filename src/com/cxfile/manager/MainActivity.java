@@ -2013,6 +2013,13 @@ public class MainActivity extends Activity implements Pane.Host {
                 openSortSub();
             }
         });
+        addDrawerItem(content, "密码管理  ›", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                hideMorePanel();
+                showPasswordBookDialog();
+            }
+        });
         addDrawerItem(content, "网络位置（SMB / FTP / FTPS / WebDAV）  ›", false, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -2692,38 +2699,20 @@ public class MainActivity extends Activity implements Pane.Host {
                 @Override
                 public void run() {
                     List<FileItem> sel = p.adapter.selectedItems();
-                    if (sel.size() != 1) {
-                        Ui.toast(MainActivity.this, "请只选中一项再重命名；多项请用「批量改名」");
-                        return;
+                    if (sel.isEmpty()) return;
+                    if (sel.size() == 1) {
+                        renameDialog(sel.get(0));
+                    } else {
+                        batchRenameDialog(sel);
                     }
-                    renameDialog(sel.get(0));
                 }
             });
-            if (selForExtract.size() >= 2) {
-                labels.add("批量改名");
-                acts.add(new Runnable() {
-                    @Override
-                    public void run() {
-                        batchRenameDialog(p.adapter.selectedItems());
-                    }
-                });
-            }
             boolean hasFile = false;
-            final List<FileItem> batchFiles = new ArrayList<>();
             for (FileItem x : selForExtract) {
                 if (x != null && !x.isDir && !x.isServerNode && !x.isShareNode) {
                     hasFile = true;
-                    batchFiles.add(x);
+                    break;
                 }
-            }
-            if (!batchFiles.isEmpty()) {
-                labels.add("更改扩展名");
-                acts.add(new Runnable() {
-                    @Override
-                    public void run() {
-                        batchExtensionDialog(batchFiles);
-                    }
-                });
             }
             if (hasFile) {
                 labels.add("用其他应用打开");
@@ -3294,7 +3283,7 @@ public class MainActivity extends Activity implements Pane.Host {
         actions.add(2);
         items.add("设置 / 配色");
         actions.add(4);
-        items.add("压缩包密码本");
+        items.add("密码管理");
         actions.add(7);
         items.add("权限设置（访问路径 / 通知）");
         actions.add(5);
@@ -3695,7 +3684,7 @@ public class MainActivity extends Activity implements Pane.Host {
             + "- **复制 / 移动 / 重命名 / 删除**：勾选后在底部批量操作执行；本地删除会先移入回收站。\n"
             + "- **回收站**：左上角 ☰ → 回收站，可恢复、永久删除、清空，并可设置保留天数（1–3650 天）。\n"
             + "- **属性**：勾选单个文件后，右上角 ⋮ → 属性（或资源库底部「属性」），可查看路径、大小、修改 / 创建时间、来源、读写权限与隐藏属性，并解析视频 / 音频编码、图像分辨率、PDF 页数、文本编码等格式详情。\n"
-            + "- **批量改名 / 更改扩展名**：在勾选后的批量菜单中操作，支持查找替换、前后缀、新扩展名与实时预览；「删除干扰词」会直接在完整文件名（含扩展名）中删除填写的词（如填 删掉,干扰 可把 .7z.0删掉01 恢复为 .7z.001），支持一次处理多个不同分卷。加密 7z/RAR 解压或预览时会弹窗要求输入密码。\n"
+            + "- **重命名 / 批量重命名**：单选文件时只弹出一个大窗口重命名当前文件，不再显示预览或单独的「更改扩展名」入口；多选后同一「重命名」入口打开批量重命名，里面的「高级选项」支持查找替换、前后缀、新扩展名与删除干扰词（如填 删掉,干扰 可把 .7z.0删掉01 恢复为 .7z.001）。加密 7z/RAR 解压或预览时会弹窗要求输入密码。\n"
             + "## 四、搜索\n"
             + "- 点击右上角放大镜（⋮ 旁）打开居中的直角搜索弹窗。\n"
             + "- 默认只保留：**关键词** + **文件类型单选**（全部 / 图片 / 视频 / 音频 / 文档 / 压缩包 / 安装包 / 文件夹），以及最下方「递归搜索子文件夹」「包含隐藏文件」两个勾选项。\n"
@@ -3710,7 +3699,7 @@ public class MainActivity extends Activity implements Pane.Host {
             + "- 支持 zip / jar / 7z / tar / tar.gz / tgz / gz / rar（含 RAR5）预览与解压，支持分卷压缩包（.7z.001、.zip.001、.z01、.part1.rar 等）；也可以一次框选整组分卷，在右下角 ⋮ 菜单点「解压（合并分卷）」。\n"
             + "- 点击压缩包在当前窗格内预览，包内图片、文本可直接打开；预览时右下角有悬浮「解压」按钮，支持按勾选解压或整包解压并显示实时进度。\n"
             + "- 7z 使用 Commons Compress + XZ；RAR / RAR5 使用 junrar；SMB 上的 zip 可在线读取并按需解压。\n"
-            + "- 加密 7z / RAR 会弹出直角密码框（点外部不会消失），可保存到「压缩包密码本」（更多 → 压缩包密码本），下次自动尝试密码本中的密码。\n"
+            + "- 加密 7z / RAR 会弹出直角密码框（点外部不会消失），可保存到「密码管理」（更多 → 文件工具 → 密码管理），下次自动尝试密码本中的密码。\n"
             + "## 六、网络存储与后台下载\n"
             + "- 网络位置支持 SMB（SMB2 / SMB3）、FTP、FTPS（显式 TLS）、WebDAV（HTTP / HTTPS）。\n"
             + "- 支持网络目录浏览、搜索、上传、新建、重命名、删除、压缩包在线预览 / 解压。\n"
@@ -5773,79 +5762,83 @@ public class MainActivity extends Activity implements Pane.Host {
     private void renameDialog(final FileItem it) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(Ui.dp(this, 18), Ui.dp(this, 6), Ui.dp(this, 18), Ui.dp(this, 6));
-        TextView tip = new TextView(this);
-        tip.setText("原名称：" + it.name);
-        tip.setTextSize(12f);
-        tip.setTextColor(Ui.COLOR_SUB);
-        tip.setLineSpacing(Ui.dp(this, 2), 1f);
-        tip.setPadding(Ui.dp(this, 2), Ui.dp(this, 4), Ui.dp(this, 2), Ui.dp(this, 2));
-        box.addView(tip);
+        box.setPadding(Ui.dp(this, 2), Ui.dp(this, 6), Ui.dp(this, 2), Ui.dp(this, 4));
 
-        final EditText cleanEt = addBatchEdit(box, "删除干扰词（匹配完整文件名，含扩展名）", "多个词用逗号或空格分隔，例如：删掉, 干扰");
-        cleanEt.setText(loadCleanKeywords());
-        final EditText nameEt = addBatchEdit(box, "新文件名（含扩展名）", "新的完整文件名");
-        final String initialTarget = it.isDir ? it.name : cleanNameByKeywords(it.name, loadCleanKeywords());
-        nameEt.setText(initialTarget);
-        final String[] lastAuto = {initialTarget};
+        TextView label = new TextView(this);
+        label.setText("新名称（含扩展名）");
+        label.setTextSize(12f);
+        label.setTextColor(Ui.COLOR_SUB);
+        label.setPadding(Ui.dp(this, 2), 0, Ui.dp(this, 2), Ui.dp(this, 8));
+        box.addView(label);
 
-        cleanEt.addTextChangedListener(new TextWatcher() {
+        final EditText nameEt = new EditText(this);
+        nameEt.setSingleLine(true);
+        nameEt.setTextSize(16f);
+        nameEt.setTextColor(Ui.COLOR_TEXT);
+        nameEt.setHintTextColor(Ui.COLOR_SUB);
+        nameEt.setHint("输入新的文件名");
+        nameEt.setText(it.name);
+        nameEt.setSelectAllOnFocus(true);
+        nameEt.setPadding(Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10));
+        nameEt.setBackground(Ui.roundBg(Ui.COLOR_BG, Ui.COLOR_DIVIDER, 0, this));
+        box.addView(nameEt, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout row = modalButtonRow(
+                modalButton("取消", false, new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        closeModalInput();
+                    }
+                }),
+                modalButton("确定", true, new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        final String nn = nameEt.getText().toString().trim();
+                        if (nn.isEmpty() || nn.equals(it.name)) return;
+                        if (nn.contains("/") || nn.contains("\\")) {
+                            Ui.toast(MainActivity.this, "名称不能包含 / 或 \\");
+                            return;
+                        }
+                        closeModalInput();
+                        runTask("重命名", false, "已重命名为 " + nn, new Task() {
+                            @Override
+                            public String run(ZipUtil.Progress p) {
+                                return renameItem(it, nn);
+                            }
+                        }, new Runnable() {
+                            @Override
+                            public void run() {
+                                active.adapter.clearSelection();
+                                reloadPanes();
+                            }
+                        });
+                    }
+                }));
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.topMargin = Ui.dp(this, 12);
+        box.addView(row, rlp);
+        FrameLayout overlay = Ui.angularDialog(this, "重命名", box, 0.90f, new Runnable() {
             @Override
-            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            public void run() {
+                closeModalInput();
             }
-
+        }, false);
+        showModalOverlay(overlay);
+        nameEt.postDelayed(new Runnable() {
             @Override
-            public void onTextChanged(CharSequence s, int start, int before, int count) {
-            }
-
-            @Override
-            public void afterTextChanged(Editable s) {
-                String cur = nameEt.getText().toString();
-                if (!cur.equals(lastAuto[0]) && !cur.equals(it.name)) return; // 用户手动改过则不覆盖
-                String cleaned = it.isDir ? it.name : cleanNameByKeywords(it.name, s.toString());
-                lastAuto[0] = cleaned;
-                nameEt.setText(cleaned);
-                nameEt.setSelection(cleaned.length());
-            }
-        });
-
-        final AlertDialog dlg = new AlertDialog.Builder(this)
-                .setTitle("重命名")
-                .setView(box)
-                .setPositiveButton("确定", null)
-                .setNegativeButton("取消", null)
-                .create();
-        dlg.show();
-        setDialogWidth(dlg, 0.92f);
-        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                final String nn = nameEt.getText().toString().trim();
-                if (nn.isEmpty() || nn.equals(it.name)) return;
-                if (nn.contains("/") || nn.contains("\\")) {
-                    Ui.toast(MainActivity.this, "名称不能包含 / 或 \\");
-                    return;
+            public void run() {
+                try {
+                    nameEt.requestFocus();
+                    nameEt.selectAll();
+                    InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                    if (imm != null) imm.showSoftInput(nameEt, InputMethodManager.SHOW_IMPLICIT);
+                } catch (Throwable ignored) {
                 }
-                saveCleanKeywords(cleanEt.getText().toString());
-                dlg.dismiss();
-                runTask("重命名", false, "已重命名为 " + nn, new Task() {
-                    @Override
-                    public String run(ZipUtil.Progress p) {
-                        return renameItem(it, nn);
-                    }
-                }, new Runnable() {
-                    @Override
-                    public void run() {
-                        active.adapter.clearSelection();
-                        reloadPanes();
-                    }
-                });
             }
-        });
+        }, 120);
     }
 
-
-    // ==================== 批量改名 / 更改扩展名 / 属性 ====================
+    // ==================== 批量重命名 / 属性 ====================
 
     private EditText batchEditText(String hint) {
         EditText et = new EditText(this);
@@ -6002,7 +5995,7 @@ public class MainActivity extends Activity implements Pane.Host {
     private void executeBatchRename(final List<FileItem> items, final List<String> names) {
         if (items == null || items.isEmpty()) return;
         final Pane pane = active;
-        runTask("批量改名", false, "已改名 " + items.size() + " 项", new Task() {
+        runTask("批量重命名", false, "已重命名 " + items.size() + " 项", new Task() {
             @Override
             public String run(ZipUtil.Progress p) {
                 // 先整体预检本地目标名，尽量保证不会只改一半
@@ -6060,19 +6053,34 @@ public class MainActivity extends Activity implements Pane.Host {
             }
         }
         if (items.isEmpty()) {
-            Ui.toast(this, "没有可改名的项目");
+            Ui.toast(this, "没有可重命名的项目");
             return;
         }
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(Ui.dp(this, 18), Ui.dp(this, 6), Ui.dp(this, 18), Ui.dp(this, 6));
         TextView tip = new TextView(this);
-        tip.setText("对勾选的 " + items.size() + " 项应用以下规则，留空表示不修改。删除干扰词与查找/替换都作用于完整文件名（含扩展名）。");
+        tip.setText("已勾选 " + items.size() + " 项，将执行批量重命名；留空表示不修改。");
         tip.setTextSize(12f);
         tip.setTextColor(Ui.COLOR_SUB);
         tip.setLineSpacing(Ui.dp(this, 2), 1f);
         tip.setPadding(Ui.dp(this, 2), Ui.dp(this, 4), Ui.dp(this, 2), Ui.dp(this, 2));
         box.addView(tip);
+
+        TextView advTitle = new TextView(this);
+        advTitle.setText("高级选项");
+        advTitle.setTextSize(15f);
+        advTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        advTitle.setTextColor(Ui.COLOR_TEXT);
+        advTitle.setPadding(Ui.dp(this, 2), Ui.dp(this, 12), Ui.dp(this, 2), Ui.dp(this, 2));
+        box.addView(advTitle);
+        TextView advTip = new TextView(this);
+        advTip.setText("查找替换 · 前后缀 · 更改扩展名 · 删除干扰词（都作用于完整文件名，含扩展名）");
+        advTip.setTextSize(11f);
+        advTip.setTextColor(Ui.COLOR_SUB);
+        advTip.setLineSpacing(Ui.dp(this, 2), 1f);
+        advTip.setPadding(Ui.dp(this, 2), 0, Ui.dp(this, 2), Ui.dp(this, 2));
+        box.addView(advTip);
 
         final EditText cleanEt = addBatchEdit(box, "删除干扰词（匹配完整文件名，含扩展名）", "多个词用逗号或空格分隔，例如：删掉, 干扰");
         cleanEt.setText(loadCleanKeywords());
@@ -6150,13 +6158,13 @@ public class MainActivity extends Activity implements Pane.Host {
         ScrollView sv = new ScrollView(this);
         sv.addView(box);
         final AlertDialog dlg = new AlertDialog.Builder(this)
-                .setTitle("批量改名")
+                .setTitle("批量重命名")
                 .setView(sv)
                 .setPositiveButton("应用", null)
                 .setNegativeButton("取消", null)
                 .create();
         dlg.show();
-        setDialogWidth(dlg, 0.92f);
+        setDialogWidth(dlg, 0.95f);
         dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -6645,6 +6653,7 @@ public class MainActivity extends Activity implements Pane.Host {
         }, new Runnable() {
             @Override
             public void run() {
+                commitPendingPasswordBook(arc);
                 reloadPanes();
             }
         }, new TaskErrorHandler() {
@@ -6655,7 +6664,6 @@ public class MainActivity extends Activity implements Pane.Host {
                         @Override
                         public void onInput(String pwd) {
                             if (pwd == null || pwd.isEmpty()) return;
-                            ZipUtil.rememberPassword(arc, pwd);
                             extractPaneArchiveWithPassword(p, arc, dest, only, pwd);
                         }
                     });
@@ -6693,6 +6701,7 @@ public class MainActivity extends Activity implements Pane.Host {
         }, new Runnable() {
             @Override
             public void run() {
+                commitPendingPasswordBook(fromSmb ? null : new File(it.path));
                 p.adapter.clearSelection();
                 reloadPanes();
             }
@@ -6705,7 +6714,6 @@ public class MainActivity extends Activity implements Pane.Host {
                         @Override
                         public void onInput(String pwd) {
                             if (pwd == null || pwd.isEmpty()) return;
-                            if (!fromSmb) ZipUtil.rememberPassword(new File(it.path), pwd);
                             extractItemWithPassword(p, it, dest, pwd);
                         }
                     });
@@ -6717,11 +6725,12 @@ public class MainActivity extends Activity implements Pane.Host {
     }
 
     /** 压缩包预览时遇到加密文件，提示输入密码后重试（由 Pane 调用） */
-    public void promptArchivePassword(final File archive, final Runnable retry) {
-        askArchivePassword(archive, "压缩包已加密，请输入解压密码", new OnInput() {
+    public void promptArchivePassword(final File archive, final String hint, final Runnable retry) {
+        askArchivePassword(archive, hint, new OnInput() {
             @Override
             public void onInput(String pwd) {
                 if (pwd == null || pwd.isEmpty()) return;
+                // 只放入本次会话缓存用于重试，验证成功后才会由 commitPendingPasswordBook 写入密码本
                 ZipUtil.rememberPassword(archive, pwd);
                 if (retry != null) retry.run();
             }
@@ -7736,6 +7745,19 @@ public class MainActivity extends Activity implements Pane.Host {
     }
 
     private void savePasswordBook(List<PwdEntry> list) {
+        List<PwdEntry> before = loadPasswordBook();
+        List<String> afterPwds = new ArrayList<>();
+        if (list != null) {
+            for (PwdEntry e : list) {
+                if (e != null && e.password != null && !e.password.isEmpty()) afterPwds.add(e.password);
+            }
+        }
+        // 被删除或改掉的旧密码立即失效，清理当前会话里为该密码建立的自动解压缓存
+        for (PwdEntry old : before) {
+            if (old != null && old.password != null && !old.password.isEmpty() && !afterPwds.contains(old.password)) {
+                ZipUtil.forgetPassword(old.password);
+            }
+        }
         try {
             org.json.JSONArray arr = new org.json.JSONArray();
             if (list != null) {
@@ -7782,6 +7804,31 @@ public class MainActivity extends Activity implements Pane.Host {
         savePasswordBook(list);
     }
 
+    private String pendingBookArchive;
+    private String pendingBookName;
+    private String pendingBookPwd;
+
+    /** 只有密码真正验证成功后，才把弹窗里勾选保存的密码写入密码本 */
+    public void commitPendingPasswordBook(File archive) {
+        if (pendingBookPwd == null || pendingBookPwd.isEmpty()) return;
+        String cur = archive == null ? null : archive.getAbsolutePath();
+        if (pendingBookArchive != null && cur != null && !pendingBookArchive.equals(cur)) return;
+        String nm = pendingBookName, pw = pendingBookPwd;
+        pendingBookArchive = null;
+        pendingBookName = null;
+        pendingBookPwd = null;
+        addPasswordBookEntry(nm, pw);
+    }
+
+    private void clearPendingPasswordBook(File archive) {
+        String cur = archive == null ? null : archive.getAbsolutePath();
+        if (pendingBookArchive == null || cur == null || pendingBookArchive.equals(cur)) {
+            pendingBookArchive = null;
+            pendingBookName = null;
+            pendingBookPwd = null;
+        }
+    }
+
     /** 加密压缩包密码输入弹窗：直角、点外部不关闭、可从密码本快速选择并保存新密码 */
     private void askArchivePassword(final File archive, final String hint, final OnInput cb) {
         final String arcName = archive != null ? archive.getName() : "压缩包";
@@ -7804,9 +7851,33 @@ public class MainActivity extends Activity implements Pane.Host {
         }
         final EditText pwdEt = batchEditText("输入解压密码");
         pwdEt.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        pwdEt.setTextSize(13.5f);
+        pwdEt.setPadding(Ui.dp(this, 11), Ui.dp(this, 10), Ui.dp(this, 11), Ui.dp(this, 10));
+        final TextView arrow = new TextView(this);
+        arrow.setText("▼");
+        arrow.setTextSize(15f);
+        arrow.setTextColor(Ui.COLOR_PRIMARY);
+        arrow.setGravity(Gravity.CENTER);
+        arrow.setContentDescription("展开密码本");
+        arrow.setBackground(Ui.roundBg(Ui.isDark(this) ? 0xFF1A1C20 : 0xFFF3F5F7, Ui.COLOR_DIVIDER, 0, this));
+        LinearLayout pwdRow = new LinearLayout(this);
+        pwdRow.setOrientation(LinearLayout.HORIZONTAL);
+        pwdRow.setGravity(Gravity.CENTER_VERTICAL);
+        pwdRow.addView(pwdEt, new LinearLayout.LayoutParams(0, Ui.dp(this, 46), 1f));
+        LinearLayout.LayoutParams al = new LinearLayout.LayoutParams(Ui.dp(this, 46), Ui.dp(this, 46));
+        al.leftMargin = Ui.dp(this, 6);
+        pwdRow.addView(arrow, al);
         LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         elp.topMargin = Ui.dp(this, 8);
-        body.addView(pwdEt, elp);
+        body.addView(pwdRow, elp);
+
+        final LinearLayout dropdown = new LinearLayout(this);
+        dropdown.setOrientation(LinearLayout.VERTICAL);
+        dropdown.setVisibility(View.GONE);
+        dropdown.setBackground(Ui.roundBg(Ui.isDark(this) ? 0xFF15171A : 0xFFF7F9FB, Ui.COLOR_DIVIDER, 0, this));
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dlp.topMargin = Ui.dp(this, 5);
+        final List<PwdEntry> entries = loadPasswordBook();
 
         final EditText noteEt = addBatchEdit(body, "密码本名称（保存时使用）", "例如：某游戏资源包");
         noteEt.setText(arcName);
@@ -7815,57 +7886,65 @@ public class MainActivity extends Activity implements Pane.Host {
         saveCb.setText("保存到密码本（下次自动尝试）");
         saveCb.setTextSize(12f);
         saveCb.setTextColor(Ui.COLOR_TEXT);
-        saveCb.setChecked(true);
+        saveCb.setChecked(hint == null || !hint.contains("密码错误"));
         try { saveCb.setButtonTintList(ColorStateList.valueOf(Ui.COLOR_PRIMARY)); } catch (Throwable ignored) {}
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         clp.topMargin = Ui.dp(this, 8);
         body.addView(saveCb, clp);
 
-        final List<PwdEntry> entries = loadPasswordBook();
-        if (!entries.isEmpty()) {
-            TextView bk = new TextView(this);
-            bk.setText("密码本（点一条自动填入）");
-            bk.setTextSize(11f);
-            bk.setTextColor(Ui.COLOR_SUB);
-            bk.setPadding(0, Ui.dp(this, 10), 0, Ui.dp(this, 2));
-            body.addView(bk);
-            int show = Math.min(entries.size(), 6);
-            for (int i = 0; i < show; i++) {
+        if (entries.isEmpty()) {
+            TextView none = new TextView(this);
+            none.setText("密码本为空，可在「更多 → 文件工具 → 密码管理」添加");
+            none.setTextSize(11.5f);
+            none.setTextColor(Ui.COLOR_SUB);
+            none.setPadding(Ui.dp(this, 10), Ui.dp(this, 9), Ui.dp(this, 10), Ui.dp(this, 9));
+            dropdown.addView(none);
+        } else {
+            for (int i = 0; i < entries.size(); i++) {
                 final PwdEntry pe = entries.get(i);
                 TextView row = new TextView(this);
-                row.setText(pe.name + "   ·   " + (pe.password.length() > 12 ? pe.password.substring(0, 12) + "…" : pe.password));
-                row.setTextSize(12f);
+                row.setText(pe.name + "   ·   " + pe.password);
+                row.setTextSize(12.5f);
                 row.setTextColor(Ui.COLOR_TEXT);
                 row.setSingleLine(true);
-                row.setPadding(Ui.dp(this, 9), Ui.dp(this, 7), Ui.dp(this, 9), Ui.dp(this, 7));
-                row.setBackground(Ui.roundBg(Ui.COLOR_BG, Ui.COLOR_DIVIDER, 0, this));
-                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                blp.topMargin = Ui.dp(this, 4);
+                row.setEllipsize(TextUtils.TruncateAt.END);
+                row.setPadding(Ui.dp(this, 10), Ui.dp(this, 9), Ui.dp(this, 10), Ui.dp(this, 9));
                 row.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
                         pwdEt.setText(pe.password);
                         noteEt.setText(pe.name);
-                        saveCb.setChecked(true);
+                        saveCb.setChecked(false);
                         pwdEt.setSelection(pwdEt.getText().length());
+                        dropdown.setVisibility(View.GONE);
+                        arrow.setText("▼");
                     }
                 });
-                body.addView(row, blp);
-            }
-            if (entries.size() > show) {
-                TextView more = new TextView(this);
-                more.setText("…还有 " + (entries.size() - show) + " 条，可在「更多 → 压缩包密码本」中管理");
-                more.setTextSize(10.5f);
-                more.setTextColor(Ui.COLOR_SUB);
-                more.setPadding(0, Ui.dp(this, 4), 0, 0);
-                body.addView(more);
+                dropdown.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                if (i < entries.size() - 1) {
+                    View div = new View(this);
+                    div.setBackgroundColor(Ui.COLOR_DIVIDER);
+                    dropdown.addView(div, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, Ui.dp(this, 0.5f))));
+                }
             }
         }
+        arrow.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                boolean show = dropdown.getVisibility() != View.VISIBLE;
+                dropdown.setVisibility(show ? View.VISIBLE : View.GONE);
+                arrow.setText(show ? "▲" : "▼");
+            }
+        });
+        // 下拉列表紧贴密码框下方、名称输入框上方
+        int pwdRowIndex = body.indexOfChild(pwdRow);
+        body.addView(dropdown, pwdRowIndex + 1, dlp);
 
         LinearLayout row = modalButtonRow(
                 modalButton("取消", false, new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
+                        clearPendingPasswordBook(archive);
                         closeModalInput();
                     }
                 }),
@@ -7878,7 +7957,11 @@ public class MainActivity extends Activity implements Pane.Host {
                             return;
                         }
                         if (saveCb.isChecked()) {
-                            addPasswordBookEntry(noteEt.getText().toString(), pwd);
+                            pendingBookArchive = archive == null ? null : archive.getAbsolutePath();
+                            pendingBookName = noteEt.getText().toString();
+                            pendingBookPwd = pwd;
+                        } else {
+                            clearPendingPasswordBook(archive);
                         }
                         closeModalInput();
                         cb.onInput(pwd);
@@ -7890,6 +7973,7 @@ public class MainActivity extends Activity implements Pane.Host {
         FrameLayout overlay = Ui.angularDialog(this, "压缩包密码", body, 0.94f, new Runnable() {
             @Override
             public void run() {
+                clearPendingPasswordBook(archive);
                 closeModalInput();
             }
         }, false);
@@ -7914,23 +7998,34 @@ public class MainActivity extends Activity implements Pane.Host {
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(Ui.dp(this, 2), Ui.dp(this, 6), Ui.dp(this, 2), Ui.dp(this, 4));
         TextView tip = new TextView(this);
-        tip.setText("解压/预览加密压缩包时会优先弹出密码本里的密码自动尝试；密码仅保存在本机应用设置中。");
+        tip.setText("保存的密码仅存放在本机；输入解压密码时点输入框右侧 ▼ 可直接选择。");
         tip.setTextSize(11.5f);
         tip.setTextColor(Ui.COLOR_SUB);
         tip.setLineSpacing(Ui.dp(this, 2), 1f);
         body.addView(tip);
-        LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        addLp.topMargin = Ui.dp(this, 10);
-        body.addView(modalButton("＋ 新增密码", true, new View.OnClickListener() {
+
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView count = new TextView(this);
+        count.setText(entries.isEmpty() ? "暂无保存的密码" : "已保存 " + entries.size() + " 条密码");
+        count.setTextSize(12f);
+        count.setTextColor(Ui.COLOR_SUB);
+        topRow.addView(count, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        topRow.addView(modalButton("添加", true, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 closeModalInput();
                 passwordEntryDialog(-1, "", "");
             }
-        }), addLp);
+        }));
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = Ui.dp(this, 10);
+        body.addView(topRow, tlp);
+
         if (entries.isEmpty()) {
             TextView none = new TextView(this);
-            none.setText("密码本还是空的。可以在解压加密压缩包时勾选「保存到密码本」，或点上方按钮手动添加。");
+            none.setText("还没有保存的密码，点击上方「添加」新建。");
             none.setTextSize(12f);
             none.setTextColor(Ui.COLOR_SUB);
             none.setPadding(0, Ui.dp(this, 14), 0, 0);
@@ -7940,60 +8035,47 @@ public class MainActivity extends Activity implements Pane.Host {
                 final int idx = i;
                 final PwdEntry pe = entries.get(i);
                 LinearLayout card = new LinearLayout(this);
-                card.setOrientation(LinearLayout.VERTICAL);
-                card.setPadding(Ui.dp(this, 10), Ui.dp(this, 8), Ui.dp(this, 10), Ui.dp(this, 8));
+                card.setOrientation(LinearLayout.HORIZONTAL);
+                card.setGravity(Gravity.CENTER_VERTICAL);
+                card.setPadding(Ui.dp(this, 10), Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8));
                 card.setBackground(Ui.roundBg(Ui.COLOR_CARD_SOFT, Ui.COLOR_DIVIDER, 0, this));
-                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                clp.topMargin = Ui.dp(this, 8);
+                LinearLayout info = new LinearLayout(this);
+                info.setOrientation(LinearLayout.VERTICAL);
                 TextView nm = new TextView(this);
                 nm.setText(pe.name);
                 nm.setTextSize(13f);
                 nm.setTypeface(Typeface.DEFAULT_BOLD);
                 nm.setTextColor(Ui.COLOR_TEXT);
                 nm.setSingleLine(true);
-                card.addView(nm);
+                nm.setEllipsize(TextUtils.TruncateAt.END);
+                info.addView(nm);
                 TextView pw = new TextView(this);
-                pw.setText("密码：" + pe.password);
+                pw.setText(pe.password);
                 pw.setTextSize(12f);
                 pw.setTextColor(Ui.COLOR_SUB);
-                pw.setTextIsSelectable(true);
-                pw.setPadding(0, Ui.dp(this, 3), 0, Ui.dp(this, 6));
-                card.addView(pw);
-                LinearLayout actions = new LinearLayout(this);
-                actions.setOrientation(LinearLayout.HORIZONTAL);
-                actions.addView(modalButton("复制", false, new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        copyText(pe.password);
-                        Ui.toast(MainActivity.this, "已复制密码");
-                    }
-                }));
-                LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                alp.leftMargin = Ui.dp(this, 6);
-                actions.addView(modalButton("编辑", false, new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        closeModalInput();
-                        passwordEntryDialog(idx, pe.name, pe.password);
-                    }
-                }), alp);
-                LinearLayout.LayoutParams alp2 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                alp2.leftMargin = Ui.dp(this, 6);
-                actions.addView(modalButton("删除", false, new View.OnClickListener() {
+                pw.setSingleLine(true);
+                pw.setEllipsize(TextUtils.TruncateAt.END);
+                pw.setPadding(0, Ui.dp(this, 3), 0, 0);
+                info.addView(pw);
+                card.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                dl.leftMargin = Ui.dp(this, 8);
+                card.addView(modalButton("删除", false, new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
                         List<PwdEntry> latest = loadPasswordBook();
                         if (idx >= 0 && idx < latest.size()) latest.remove(idx);
                         savePasswordBook(latest);
-                        Ui.toast(MainActivity.this, "已从密码本删除");
+                        Ui.toast(MainActivity.this, "已删除密码");
                         showPasswordBookDialog();
                     }
-                }), alp2);
-                card.addView(actions);
+                }), dl);
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                clp.topMargin = Ui.dp(this, 8);
                 body.addView(card, clp);
             }
         }
-        FrameLayout overlay = Ui.angularDialog(this, "压缩包密码本", body, 0.94f, new Runnable() {
+        FrameLayout overlay = Ui.angularDialog(this, "密码管理", body, 0.94f, new Runnable() {
             @Override
             public void run() {
                 closeModalInput();
@@ -8006,9 +8088,9 @@ public class MainActivity extends Activity implements Pane.Host {
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(Ui.dp(this, 2), Ui.dp(this, 6), Ui.dp(this, 2), Ui.dp(this, 4));
-        final EditText nameEt = addBatchEdit(body, "名称 / 备注", "例如：游戏资源包");
+        final EditText nameEt = addBatchEdit(body, "密码名称", "例如：游戏资源包");
         nameEt.setText(defName == null ? "" : defName);
-        final EditText pwdEt = addBatchEdit(body, "密码", "输入要保存的密码");
+        final EditText pwdEt = addBatchEdit(body, "密码内容", "输入要保存的密码");
         pwdEt.setText(defPwd == null ? "" : defPwd);
         LinearLayout row = modalButtonRow(
                 modalButton("取消", false, new View.OnClickListener() {

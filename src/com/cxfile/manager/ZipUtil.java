@@ -8,6 +8,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.charset.Charset;
 import java.nio.charset.CodingErrorAction;
@@ -67,6 +68,19 @@ public class ZipUtil {
             return archive == null ? null : PASSWORD_CACHE.get(archive.getAbsolutePath());
         } catch (Throwable t) {
             return null;
+        }
+    }
+
+    /** 从密码本删除或修改密码后，立刻清掉本次会话缓存，避免旧密码继续自动解压 */
+    public static void forgetPassword(String password) {
+        if (password == null || password.isEmpty()) return;
+        try {
+            java.util.Iterator<Map.Entry<String, String>> it = PASSWORD_CACHE.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<String, String> e = it.next();
+                if (password.equals(e.getValue())) it.remove();
+            }
+        } catch (Throwable ignored) {
         }
     }
 
@@ -957,6 +971,9 @@ public class ZipUtil {
             return "暂不支持预览该格式（支持 zip / 7z / jar / tar / tar.gz / tgz / gz / rar 及分卷压缩包）";
         } catch (Throwable t) {
             String m = t.getMessage();
+            if (m != null && (m.startsWith("密码错误") || m.startsWith("7Z_PASSWORD_REQUIRED"))) {
+                return m;
+            }
             if (isPasswordError(m)) {
                 return "7Z_PASSWORD_REQUIRED: 该压缩包已加密，请输入解压密码";
             }
@@ -1263,6 +1280,49 @@ public class ZipUtil {
         }
     }
 
+    /** 判断 7z 头部/文件数据是否包含 AES 加密编码器（06 F1 07 01） */
+    private static boolean sevenZLooksEncrypted(File archive) {
+        if (archive == null || !archive.isFile() || archive.length() < 32) return false;
+        try (RandomAccessFile raf = new RandomAccessFile(archive, "r")) {
+            byte[] head = new byte[32];
+            raf.readFully(head);
+            if (head[0] != 0x37 || head[1] != 0x7A || head[2] != (byte) 0xBC || head[3] != (byte) 0xAF || head[4] != 0x27 || head[5] != 0x1C) return false;
+            long nextOff = 0, nextSize = 0;
+            for (int i = 0; i < 8; i++) nextOff |= ((long) (head[12 + i] & 0xFF)) << (8 * i);
+            for (int i = 0; i < 8; i++) nextSize |= ((long) (head[20 + i] & 0xFF)) << (8 * i);
+            if (nextOff < 0 || nextSize <= 0 || nextSize > 32L * 1024 * 1024) return false;
+            long pos = 32L + nextOff;
+            if (pos + nextSize > raf.length()) return false;
+            raf.seek(pos);
+            int len = (int) nextSize;
+            byte[] hdr = new byte[len];
+            raf.readFully(hdr);
+            if (hdr.length > 0 && hdr[0] != 0x17 && hdr[0] != 0x01) {
+                // 有些 7z 会带额外头部标志，仍继续扫描；但完全不像头部则不做加密误判
+            }
+            for (int i = 0; i + 3 < hdr.length; i++) {
+                if (hdr[i] == 0x06 && (hdr[i + 1] & 0xFF) == 0xF1 && hdr[i + 2] == 0x07 && hdr[i + 3] == 0x01) return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private static SevenZFile openSevenZAttempt(File archive, String pwd) throws IOException {
+        SevenZFile sz = pwd == null
+                ? SevenZFile.builder().setFile(archive).get()
+                : SevenZFile.builder().setFile(archive).setPassword(pwd).get();
+        try {
+            // 强制解析文件头，避免加密头部/错误密码到 getEntries 时才暴露，从而误判为数据损坏
+            sz.getEntries();
+            return sz;
+        } catch (Exception e) {
+            try { sz.close(); } catch (Throwable ignored) {}
+            if (e instanceof IOException) throw (IOException) e;
+            throw new IOException(e.getMessage() == null ? "7z 打开失败" : e.getMessage(), e);
+        }
+    }
+
     /** 打开 7z；自动按「指定密码 → 本次缓存 → 密码本」顺序尝试，成功后记住密码 */
     private static SevenZFile openSevenZ(File archive, String explicit, File keyArchive) throws IOException {
         File key = keyArchive != null ? keyArchive : archive;
@@ -1271,13 +1331,13 @@ public class ZipUtil {
         boolean explicitFailed = false;
         // 先试无密码（未加密或仅数据加密的包）
         try {
-            return SevenZFile.builder().setFile(archive).get();
+            return openSevenZAttempt(archive, null);
         } catch (IOException e) {
             last = e;
         }
         for (String pwd : candidates) {
             try {
-                SevenZFile sz = SevenZFile.builder().setFile(archive).setPassword(pwd).get();
+                SevenZFile sz = openSevenZAttempt(archive, pwd);
                 rememberPassword(key, pwd);
                 return sz;
             } catch (IOException e) {
@@ -1285,8 +1345,15 @@ public class ZipUtil {
                 if (explicit != null && explicit.equals(pwd)) explicitFailed = true;
             }
         }
-        if (explicit != null && !explicit.isEmpty() && explicitFailed) {
-            throw new IOException("密码错误：输入的密码无法打开该 7z 压缩包，请重新输入", last);
+        if ((explicit != null && !explicit.isEmpty() && explicitFailed) || !candidates.isEmpty()) {
+            throw new IOException("密码错误：密码无法打开该 7z 压缩包，请重新输入", last);
+        }
+        boolean encrypted = sevenZLooksEncrypted(archive);
+        String msg = last == null ? "" : String.valueOf(last.getMessage()).toLowerCase(Locale.ROOT);
+        if (encrypted || msg.contains("password") || msg.contains("encrypt") || msg.contains("corrupt")) {
+            if (encrypted) {
+                throw new IOException("7Z_PASSWORD_REQUIRED: 该 7z 分卷已加密（文件名也可能已加密），请输入解压密码", last);
+            }
         }
         throw last == null ? new IOException("7Z_PASSWORD_REQUIRED: 该 7z 压缩包已加密，请输入解压密码") : last;
     }

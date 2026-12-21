@@ -1660,10 +1660,11 @@ public class Pane {
                             archiveLoading = false;
                             if (err != null && ZipUtil.isPasswordError(err) && !archivePasswordAsked) {
                                 archivePasswordAsked = true;
-                                archiveErr = "压缩包已加密，请输入密码";
+                                final boolean wrong = err.startsWith("密码错误");
+                                archiveErr = wrong ? "密码错误，请重新输入密码" : "压缩包已加密，请输入密码";
                                 archiveEntries = list;
                                 rebuildArchiveRows();
-                                act.promptArchivePassword(arc, new Runnable() {
+                                act.promptArchivePassword(arc, wrong ? "密码错误，请重新输入解压密码" : "压缩包已加密，请输入解压密码", new Runnable() {
                                     @Override
                                     public void run() {
                                         archivePasswordAsked = false;
@@ -1672,6 +1673,7 @@ public class Pane {
                                 });
                                 return;
                             }
+                            if (err == null) act.commitPendingPasswordBook(arc);
                             archiveErr = err;
                             archiveEntries = list;
                             rebuildArchiveRows();

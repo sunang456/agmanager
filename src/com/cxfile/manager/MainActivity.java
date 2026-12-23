@@ -5455,13 +5455,21 @@ public class MainActivity extends Activity implements Pane.Host {
     private void confirmDelete() {
         final List<FileItem> sel = active.adapter.selectedItems();
         if (sel.isEmpty()) return;
-        int toTrash = 0, permanent = 0;
         for (FileItem it : sel) {
+            if (it != null && it.isShareNode) {
+                Ui.toast(this, "共享根目录不能整体删除；请进入共享后选择具体文件，或在「☰ → 网络位置 → 删除服务器」移除连接");
+                return;
+            }
+        }
+        int toTrash = 0, permanent = 0, serverCfg = 0;
+        for (FileItem it : sel) {
+            if (it != null && it.isServerNode) serverCfg++;
             if (canMoveToTrash(it)) toTrash++;
             else permanent++;
         }
         final int fTrash = toTrash;
         final int fPerm = permanent;
+        final int fServer = serverCfg;
         String title;
         String msg;
         String positive;
@@ -5479,6 +5487,9 @@ public class MainActivity extends Activity implements Pane.Host {
             msg = "选中的 " + sel.size() + " 项中：\n• " + fTrash + " 项将移入回收站，可在左上角「☰ → 回收站」恢复\n• "
                     + fPerm + " 项（网络位置或受限目录）会被永久删除，无法恢复\n确定继续吗？";
             positive = "继续";
+        }
+        if (fServer > 0) {
+            msg += "\n其中 " + fServer + " 项是已保存的服务器连接：确认后只会移除本机保存的地址、账号和密码，不会删除服务器上的文件。";
         }
         final String doneMsg = fPerm == 0 ? ("已移入回收站 " + fTrash + " 项")
                 : (fTrash == 0 ? ("已删除 " + fPerm + " 项") : ("已移入回收站 " + fTrash + " 项，永久删除 " + fPerm + " 项"));
@@ -7924,12 +7935,31 @@ public class MainActivity extends Activity implements Pane.Host {
         tv.setLineSpacing(Ui.dp(this, 3), 1.05f);
         tv.setTextIsSelectable(true);
         body.addView(tv);
-        LinearLayout row = modalButtonRow(modalButton("好", true, new View.OnClickListener() {
+        boolean canCopy = message != null
+                && (message.contains("技术详情") || message.length() >= 120);
+        List<View> dialogButtons = new ArrayList<>();
+        if (canCopy) {
+            dialogButtons.add(modalButton("复制详情", false, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    try {
+                        android.content.ClipboardManager cm =
+                                (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("AG管理器错误信息", message));
+                        Ui.toast(MainActivity.this, "错误详情已复制，不含密码");
+                    } catch (Throwable t) {
+                        Ui.toast(MainActivity.this, "复制失败，可长按文本选择复制");
+                    }
+                }
+            }));
+        }
+        dialogButtons.add(modalButton("好", true, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 closeModalInput();
             }
         }));
+        LinearLayout row = modalButtonRow(dialogButtons.toArray(new View[0]));
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rlp.topMargin = Ui.dp(this, 14);
         body.addView(row, rlp);
@@ -9080,19 +9110,34 @@ public class MainActivity extends Activity implements Pane.Host {
     }
 
     private String deleteItem(FileItem it, ZipUtil.Progress p) {
+        if (it != null && it.isServerNode) {
+            // 已保存的服务器根节点：只移除本机连接配置和连接缓存，不联网、不删除服务器上的任何文件
+            if (it.netProto > 0) {
+                NetManager.remove(getApplicationContext(), it.serverId);
+                return null;
+            }
+            SmbManager.remove(getApplicationContext(), it.serverId);
+            return null;
+        }
+        if (it != null && it.isShareNode) {
+            return "共享「" + (it.share == null ? "" : it.share)
+                    + "」是服务器上的共享入口，不能整体删除。请进入共享后选择具体文件，"
+                    + "或在左上角「☰ → 网络位置 → 删除服务器」移除本机保存的连接。";
+        }
         if (it.netProto > 0) {
             NetManager.Server s = NetManager.find(it.serverId);
-            if (s == null) return "找不到服务器配置";
+            if (s == null) return "找不到服务器配置（该连接可能已被移除）";
             try {
                 NetManager.delete(s, it.path, it.isDir);
                 return null;
             } catch (Exception e) {
-                return "删除失败: " + it.name + " - " + e.getMessage();
+                return NetErrorText.forDelete(it, NetManager.hostPort(s), s.user,
+                        NetManager.protoLongName(s.proto), e, appVersionName());
             }
         }
         if (it.isSmb) {
             SmbManager.Server s = SmbManager.find(it.serverId);
-            if (s == null) return "找不到 SMB 服务器配置";
+            if (s == null) return "找不到 SMB 服务器配置（该连接可能已被移除）";
             try {
                 if (it.isDir) {
                     for (FileItem c : SmbManager.list(s, it.share, it.path)) {
@@ -9105,7 +9150,7 @@ public class MainActivity extends Activity implements Pane.Host {
                 }
                 return null;
             } catch (Exception e) {
-                return "删除失败: " + it.name + " - " + e.getMessage();
+                return NetErrorText.forDelete(it, s.host, s.user, "SMB", e, appVersionName());
             }
         } else {
             File f = new File(it.path);

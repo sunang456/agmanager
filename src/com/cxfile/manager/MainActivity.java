@@ -2020,6 +2020,13 @@ public class MainActivity extends Activity implements Pane.Host {
                 showPasswordBookDialog();
             }
         });
+        addDrawerItem(content, "下载列表  ›", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                hideMorePanel();
+                showDownloadHistoryDialog();
+            }
+        });
         addDrawerItem(content, "网络位置（SMB / FTP / FTPS / WebDAV）  ›", false, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -3285,6 +3292,8 @@ public class MainActivity extends Activity implements Pane.Host {
         actions.add(4);
         items.add("密码管理");
         actions.add(7);
+        items.add("下载列表");
+        actions.add(8);
         items.add("权限设置（访问路径 / 通知）");
         actions.add(5);
         items.add("关于 / 使用说明");
@@ -3314,6 +3323,9 @@ public class MainActivity extends Activity implements Pane.Host {
                         break;
                     case 7:
                         showPasswordBookDialog();
+                        break;
+                    case 8:
+                        showDownloadHistoryDialog();
                         break;
                     default:
                         showAbout();
@@ -8339,6 +8351,305 @@ public class MainActivity extends Activity implements Pane.Host {
         showModalOverlay(overlay);
     }
 
+    /** 下载列表：历史记录、实时速率、下载时间；已完成但本地文件被删时明确提示 */
+    private void showDownloadHistoryDialog() {
+        closeModalInput();
+        DownloadHistory.init(this);
+        final boolean dark = Ui.isDark(this);
+        final int warnColor = dark ? 0xFFFFB74D : 0xFFB45309;
+        final int failColor = dark ? 0xFFF87171 : 0xFFDC2626;
+
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(Ui.dp(this, 2), Ui.dp(this, 6), Ui.dp(this, 2), Ui.dp(this, 4));
+
+        final TextView count = new TextView(this);
+        count.setTextSize(12f);
+        count.setTextColor(Ui.COLOR_SUB);
+
+        final DownloadListAdapter adapter = new DownloadListAdapter(warnColor, failColor);
+
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+        topRow.addView(count, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        topRow.addView(modalButton("清空记录", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                int n = DownloadHistory.clearFinished(MainActivity.this);
+                Ui.toast(MainActivity.this, n > 0 ? "已清空 " + n + " 条记录（不会删除本地文件）" : "没有可清空的已结束记录");
+                adapter.reload();
+                updateCount(count);
+            }
+        }));
+        body.addView(topRow);
+
+        android.widget.FrameLayout box = new android.widget.FrameLayout(this);
+        int listH = (int) (getResources().getDisplayMetrics().heightPixels * 0.52f);
+        android.widget.ListView lv = new android.widget.ListView(this);
+        lv.setDivider(new android.graphics.drawable.ColorDrawable(0x00000000));
+        lv.setDividerHeight(Ui.dp(this, 8));
+        lv.setCacheColorHint(0);
+        lv.setAdapter(adapter);
+        box.addView(lv, new android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        final TextView empty = new TextView(this);
+        empty.setText("暂无下载记录\n下载文件后会在这里显示速率、时间和历史；本地文件被删除后记录仍会保留");
+        empty.setTextSize(12f);
+        empty.setTextColor(Ui.COLOR_SUB);
+        empty.setGravity(Gravity.CENTER);
+        empty.setLineSpacing(Ui.dp(this, 3), 1f);
+        empty.setPadding(Ui.dp(this, 20), 0, Ui.dp(this, 20), 0);
+        android.widget.FrameLayout.LayoutParams elp = new android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        box.addView(empty, elp);
+        lv.setEmptyView(empty);
+        LinearLayout.LayoutParams boxLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, listH);
+        boxLp.topMargin = Ui.dp(this, 8);
+        body.addView(box, boxLp);
+
+        final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
+        final Runnable tick = new Runnable() {
+            @Override
+            public void run() {
+                adapter.reload();
+                updateCount(count);
+                if (adapter.hasRunning()) handler.postDelayed(this, 1000L);
+            }
+        };
+        handler.post(tick);
+
+        FrameLayout overlay = Ui.angularDialog(this, "下载列表", body, 0.94f, new Runnable() {
+            @Override
+            public void run() {
+                handler.removeCallbacks(tick);
+                closeModalInput();
+            }
+        }, false);
+        showModalOverlay(overlay);
+    }
+
+    private void updateCount(TextView count) {
+        List<DownloadHistory.Rec> all = DownloadHistory.all(MainActivity.this);
+        int running = 0;
+        for (DownloadHistory.Rec r : all) if (r.status == DownloadHistory.RUNNING) running++;
+        count.setText(all.isEmpty() ? "暂无下载记录"
+                : ("共 " + all.size() + " 条" + (running > 0 ? " · 下载中 " + running : "")));
+    }
+
+    private class DownloadListAdapter extends android.widget.BaseAdapter {
+        private final int warnColor;
+        private final int failColor;
+        private List<DownloadHistory.Rec> data = new ArrayList<>();
+
+        DownloadListAdapter(int warnColor, int failColor) {
+            this.warnColor = warnColor;
+            this.failColor = failColor;
+            reload();
+        }
+
+        void reload() {
+            data = DownloadHistory.all(MainActivity.this);
+            notifyDataSetChanged();
+        }
+
+        boolean hasRunning() {
+            for (DownloadHistory.Rec r : data) if (r.status == DownloadHistory.RUNNING) return true;
+            return false;
+        }
+
+        @Override
+        public int getCount() {
+            return data.size();
+        }
+
+        @Override
+        public Object getItem(int position) {
+            return data.get(position);
+        }
+
+        @Override
+        public long getItemId(int position) {
+            return data.get(position).id;
+        }
+
+        @Override
+        public View getView(int position, View convertView, ViewGroup parent) {
+            final DownloadHistory.Rec r = data.get(position);
+            Holder h;
+            if (convertView == null) {
+                LinearLayout card = new LinearLayout(MainActivity.this);
+                card.setOrientation(LinearLayout.HORIZONTAL);
+                card.setGravity(Gravity.CENTER_VERTICAL);
+                card.setPadding(Ui.dp(MainActivity.this, 10), Ui.dp(MainActivity.this, 8),
+                        Ui.dp(MainActivity.this, 8), Ui.dp(MainActivity.this, 8));
+                card.setBackground(Ui.roundBg(Ui.COLOR_CARD_SOFT, Ui.COLOR_DIVIDER, 0, MainActivity.this));
+
+                LinearLayout info = new LinearLayout(MainActivity.this);
+                info.setOrientation(LinearLayout.VERTICAL);
+                TextView name = new TextView(MainActivity.this);
+                name.setTextSize(13f);
+                name.setTypeface(Typeface.DEFAULT_BOLD);
+                name.setTextColor(Ui.COLOR_TEXT);
+                name.setSingleLine(true);
+                name.setEllipsize(TextUtils.TruncateAt.END);
+                info.addView(name);
+
+                TextView line1 = new TextView(MainActivity.this);
+                line1.setTextSize(12f);
+                line1.setLineSpacing(Ui.dp(MainActivity.this, 2), 1f);
+                LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                l1.topMargin = Ui.dp(MainActivity.this, 3);
+                info.addView(line1, l1);
+
+                TextView line2 = new TextView(MainActivity.this);
+                line2.setTextSize(10.5f);
+                line2.setTextColor(Ui.COLOR_SUB);
+                line2.setSingleLine(true);
+                line2.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+                LinearLayout.LayoutParams l2 = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                l2.topMargin = Ui.dp(MainActivity.this, 2);
+                info.addView(line2, l2);
+
+                card.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                TextView del = modalButton("删除记录", false, null);
+                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                dlp.leftMargin = Ui.dp(MainActivity.this, 8);
+                card.addView(del, dlp);
+
+                h = new Holder();
+                h.card = card;
+                h.name = name;
+                h.line1 = line1;
+                h.line2 = line2;
+                h.del = del;
+                h.normalBtnColor = del.getCurrentTextColor();
+                card.setTag(h);
+            } else {
+                h = (Holder) convertView.getTag();
+            }
+
+            h.name.setText(r.name);
+            bindStatus(r, h.line1);
+            bindTimePath(r, h.line2);
+
+            if (r.status == DownloadHistory.RUNNING) {
+                h.del.setVisibility(View.VISIBLE);
+                h.del.setText("取消下载");
+                h.del.setTextColor(failColor);
+                h.del.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        new AlertDialog.Builder(MainActivity.this)
+                                .setTitle("取消下载？")
+                                .setMessage("将停止当前正在下载的文件，并清空等待中的下载队列；未完成的临时文件会被清理，已下载完成的文件不受影响。")
+                                .setNegativeButton("继续下载", null)
+                                .setPositiveButton("取消下载", new DialogInterface.OnClickListener() {
+                                    @Override
+                                    public void onClick(DialogInterface d, int w) {
+                                        requestCancelBackgroundDownload();
+                                    }
+                                })
+                                .show();
+                    }
+                });
+            } else {
+                h.del.setVisibility(View.VISIBLE);
+                h.del.setText("删除记录");
+                h.del.setTextColor(h.normalBtnColor);
+                h.del.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        DownloadHistory.remove(MainActivity.this, r.id);
+                        Ui.toast(MainActivity.this, "已删除该记录（本地文件不受影响）");
+                        reload();
+                    }
+                });
+            }
+
+            h.card.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (r.status == DownloadHistory.COMPLETED && !DownloadHistory.isLocalDeleted(r)) {
+                        closeModalInput();
+                        DownloadUtil.openSavedFile(MainActivity.this, new File(r.path));
+                    } else if (DownloadHistory.isLocalDeleted(r)) {
+                        Ui.toast(MainActivity.this, "该文件已从本地删除");
+                    } else if (r.status == DownloadHistory.FAILED && r.error != null && !r.error.isEmpty()) {
+                        Ui.toast(MainActivity.this, r.error);
+                    }
+                }
+            });
+
+            h.card.setLayoutParams(new android.widget.AbsListView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            return h.card;
+        }
+
+        private void bindStatus(DownloadHistory.Rec r, TextView tv) {
+            String speed = DownloadHistory.fmtSpeed(r.speed);
+            String avg = DownloadHistory.fmtSpeed(r.avgSpeed);
+            if (r.status == DownloadHistory.RUNNING) {
+                int pct = r.total > 0 ? (int) Math.min(100, r.done * 100 / r.total) : -1;
+                StringBuilder sb = new StringBuilder("下载中 ");
+                if (pct >= 0) sb.append(pct).append("% · ");
+                if (!speed.isEmpty()) sb.append(speed).append(" · ");
+                sb.append(Ui.fmtSize(r.done));
+                if (r.total > 0) sb.append(" / ").append(Ui.fmtSize(r.total));
+                tv.setText(sb.toString());
+                tv.setTextColor(Ui.COLOR_PRIMARY);
+                tv.setMaxLines(2);
+            } else if (r.status == DownloadHistory.COMPLETED) {
+                boolean deleted = DownloadHistory.isLocalDeleted(r);
+                StringBuilder sb = new StringBuilder();
+                if (deleted) sb.append("本地文件已被删除");
+                else sb.append("已完成");
+                if (r.total > 0) sb.append(" · ").append(Ui.fmtSize(r.total));
+                if (!avg.isEmpty()) sb.append(" · 均速 ").append(avg);
+                tv.setText(sb.toString());
+                tv.setTextColor(deleted ? warnColor : Ui.COLOR_TEXT);
+                tv.setMaxLines(2);
+            } else if (r.status == DownloadHistory.FAILED) {
+                String e = r.error == null || r.error.isEmpty() ? "下载失败" : r.error;
+                tv.setText("下载失败：" + e);
+                tv.setTextColor(failColor);
+                tv.setMaxLines(3);
+            } else {
+                String extra = r.done > 0 ? "（已下载 " + Ui.fmtSize(r.done) + "）" : "";
+                tv.setText("已取消" + extra);
+                tv.setTextColor(Ui.COLOR_SUB);
+                tv.setMaxLines(2);
+            }
+        }
+
+        private void bindTimePath(DownloadHistory.Rec r, TextView tv) {
+            long ts = r.end > 0 ? r.end : r.start;
+            String time = Ui.fmtTime(ts);
+            String prefix;
+            if (r.status == DownloadHistory.RUNNING) prefix = "开始 ";
+            else if (r.status == DownloadHistory.COMPLETED) prefix = "完成于 ";
+            else if (r.status == DownloadHistory.CANCELED) prefix = "取消于 ";
+            else prefix = "结束于 ";
+            String text = prefix + time;
+            if (r.source != null && !r.source.isEmpty()) text += " · " + r.source;
+            if (r.path != null && !r.path.isEmpty()) text += "    " + r.path;
+            tv.setText(text);
+        }
+
+        class Holder {
+            LinearLayout card;
+            TextView name;
+            TextView line1;
+            TextView line2;
+            TextView del;
+            int normalBtnColor;
+        }
+    }
+
     private void passwordEntryDialog(final int editIndex, String defName, String defPwd) {
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
@@ -8483,24 +8794,45 @@ public class MainActivity extends Activity implements Pane.Host {
         };
         ui.postDelayed(cancelWatch, 250);
         final long[] lastPost = {0};
+        final long[] lastSpeedTime = {0};
+        final long[] lastSpeedDone = {-1};
+        final float[] speedEma = {0f};
         final ZipUtil.Progress prog = new ZipUtil.Progress() {
             @Override
             public void onProgress(final String message, final long done, final long total) {
                 long now = System.currentTimeMillis();
+                if (done >= 0 && lastSpeedTime[0] > 0 && now > lastSpeedTime[0] && done >= lastSpeedDone[0]) {
+                    double inst = (done - lastSpeedDone[0]) * 1000.0 / (now - lastSpeedTime[0]);
+                    if (inst >= 0 && inst < 200L * 1024 * 1024) {
+                        speedEma[0] = speedEma[0] <= 0f ? (float) inst
+                                : (float) (speedEma[0] * 0.7 + inst * 0.3);
+                    }
+                }
+                if (done >= 0) {
+                    lastSpeedDone[0] = done;
+                    lastSpeedTime[0] = now;
+                }
                 boolean force = done <= 0 || total <= 0 || done >= total;
                 if (!force && now - lastPost[0] < 60) return;
                 lastPost[0] = now;
+                final int pct = total > 0 ? (int) Math.max(0, Math.min(1000, done * 1000 / total)) : -1;
+                final String speedText = DownloadHistory.fmtSpeed(speedEma[0]);
                 ui.post(new Runnable() {
                     @Override
                     public void run() {
                         if (isFinishing()) return;
                         if (message != null && !message.isEmpty()) msg.setText(message);
-                        if (done >= 0 && total > 0) {
-                            int v = (int) Math.max(0, Math.min(1000, done * 1000 / total));
+                        if (pct >= 0) {
                             bar.setIndeterminate(false);
-                            bar.setProgress(v);
-                            percent.setText((v / 10) + "%");
+                            bar.setProgress(pct);
                         }
+                        StringBuilder sb = new StringBuilder();
+                        if (pct >= 0) sb.append(pct / 10).append("%");
+                        if (!speedText.isEmpty()) {
+                            if (sb.length() > 0) sb.append("   ·   ");
+                            sb.append(speedText);
+                        }
+                        if (sb.length() > 0) percent.setText(sb.toString());
                     }
                 });
             }
@@ -8759,13 +9091,26 @@ public class MainActivity extends Activity implements Pane.Host {
         runTask("正在下载 " + item.name, true, "已下载到 Download/AG管理器", new Task() {
             @Override
             public String run(ZipUtil.Progress prog) {
+                long startMs = System.currentTimeMillis();
                 try {
                     taskResultFile = downloadPublicFileOrThrow(item, prog);
+                    if (taskResultFile != null) {
+                        long len = taskResultFile.length();
+                        long ms = System.currentTimeMillis() - startMs;
+                        float avg = ms > 0 ? len * 1000f / ms : 0f;
+                        DownloadHistory.recordFinished(MainActivity.this, item.name,
+                                taskResultFile.getAbsolutePath(), len,
+                                DownloadHistory.COMPLETED, null, startMs, avg);
+                    }
                     return null;
                 } catch (Throwable t) {
                     taskResultFile = null;
                     String m = t.getMessage();
                     if (m == null || m.isEmpty()) m = t.getClass().getSimpleName();
+                    boolean canceled = taskCancelled || "已取消".equals(m);
+                    DownloadHistory.recordFinished(MainActivity.this, item.name, "", 0,
+                            canceled ? DownloadHistory.CANCELED : DownloadHistory.FAILED,
+                            canceled ? null : m, startMs, 0f);
                     return "下载失败：" + m;
                 }
             }
@@ -8820,6 +9165,19 @@ public class MainActivity extends Activity implements Pane.Host {
         } catch (Throwable t) {
             String m = t.getMessage();
             Ui.toast(this, "无法启动后台下载" + (m == null || m.isEmpty() ? "" : "：" + m));
+        }
+    }
+
+    /** 下载列表中取消：通知后台下载服务停止当前任务并清空队列，临时文件由服务清理 */
+    private void requestCancelBackgroundDownload() {
+        try {
+            Intent ci = new Intent(this, DownloadService.class);
+            ci.setAction(DownloadService.ACTION_CANCEL);
+            startService(ci);
+            Ui.toast(this, "正在取消后台下载…");
+        } catch (Throwable t) {
+            String m = t.getMessage();
+            Ui.toast(this, "无法停止下载服务" + (m == null || m.isEmpty() ? "" : "：" + m));
         }
     }
 

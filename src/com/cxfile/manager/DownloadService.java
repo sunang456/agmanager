@@ -121,6 +121,7 @@ public class DownloadService extends Service {
         nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         try { NetManager.load(this); } catch (Throwable ignored) {}
         try { SmbManager.load(this); } catch (Throwable ignored) {}
+        try { DownloadHistory.init(this); } catch (Throwable ignored) {}
         createChannel();
     }
 
@@ -193,21 +194,23 @@ public class DownloadService extends Service {
         try { nm.notify(NOTIF_ID, n); } catch (Throwable ignored) {}
     }
 
-    private void updateProgressNotification(int idx, int totalJobs, String fileName, long done, long total) {
+    private void updateProgressNotification(int idx, int totalJobs, String fileName, long done, long total, float speedBps) {
         long now = System.currentTimeMillis();
         if (now - lastNotifyTime < 350 && done > 0 && total > 0 && done < total) return;
         lastNotifyTime = now;
+        String speed = DownloadHistory.fmtSpeed(speedBps);
+        String speedSuffix = speed.isEmpty() ? "" : " · " + speed;
         if (total > 0) {
             int percent = (int) Math.min(100, done * 100 / total);
             String text = (totalJobs > 1 ? "[" + idx + "/" + totalJobs + "] " : "")
                     + DownloadUtil.safeName(fileName) + " · " + percent + "% · "
-                    + Ui.fmtSize(done) + " / " + Ui.fmtSize(total);
+                    + Ui.fmtSize(done) + " / " + Ui.fmtSize(total) + speedSuffix;
             String title = totalJobs > 1 ? "后台下载（" + idx + "/" + totalJobs + "）" : "正在后台下载";
             notifySafe(buildNotification(title, text, percent * 10, false, true,
                     android.R.drawable.stat_sys_download, !cancelRequested));
         } else {
             String text = (totalJobs > 1 ? "[" + idx + "/" + totalJobs + "] " : "")
-                    + DownloadUtil.safeName(fileName) + " · " + Ui.fmtSize(done);
+                    + DownloadUtil.safeName(fileName) + " · " + Ui.fmtSize(done) + speedSuffix;
             String title = totalJobs > 1 ? "后台下载（" + idx + "/" + totalJobs + "）" : "正在后台下载";
             notifySafe(buildNotification(title, text, -1, true, true,
                     android.R.drawable.stat_sys_download, !cancelRequested));
@@ -334,7 +337,7 @@ public class DownloadService extends Service {
                     idx = finishedCount + 1;
                     totalJobs = batchTotal;
                 }
-                updateProgressNotification(idx, totalJobs, job.name, 0, job.size);
+                updateProgressNotification(idx, totalJobs, job.name, 0, job.size, 0f);
                 try {
                     File saved = downloadOne(job, idx, totalJobs);
                     synchronized (lock) {
@@ -374,6 +377,15 @@ public class DownloadService extends Service {
         void onProgress(long done, long total);
     }
 
+    private static String sourceLabel(Job job) {
+        try {
+            if (job.isSmb) return "SMB";
+            if (job.netProto > 0) return NetManager.protoLongName(job.netProto);
+        } catch (Throwable ignored) {
+        }
+        return "本地";
+    }
+
     private File downloadOne(final Job job, final int idx, final int totalJobs) throws Exception {
         if (job == null) throw new IOException("任务为空");
         if (cancelRequested) throw new IOException("已取消");
@@ -383,14 +395,30 @@ public class DownloadService extends Service {
         File out = DownloadUtil.uniqueFile(dir, job.name);
         File tmp = new File(dir, out.getName() + ".part");
         long total = job.size;
+        final long histId = DownloadHistory.begin(this, job.name, out.getAbsolutePath(), total, sourceLabel(job));
+        final long startMs = System.currentTimeMillis();
+        final long[] lastDone = {0L};
+        final long[] lastTime = {0L};
+        final float[] emaSpeed = {0f};
         ProgressCb cb = new ProgressCb() {
             long lastNotify = 0;
             @Override
             public void onProgress(long done, long tot) {
                 long now = System.currentTimeMillis();
+                long dt = now - lastTime[0];
+                if (lastTime[0] > 0 && dt > 0) {
+                    long dd = done - lastDone[0];
+                    if (dd >= 0) {
+                        float inst = dd * 1000f / dt;
+                        emaSpeed[0] = emaSpeed[0] <= 0f ? inst : emaSpeed[0] * 0.7f + inst * 0.3f;
+                    }
+                }
+                lastDone[0] = done;
+                lastTime[0] = now;
+                DownloadHistory.progress(histId, done, tot, emaSpeed[0]);
                 if (now - lastNotify > 350) {
                     lastNotify = now;
-                    updateProgressNotification(idx, totalJobs, job.name, done, tot);
+                    updateProgressNotification(idx, totalJobs, job.name, done, tot, emaSpeed[0]);
                 }
             }
         };
@@ -444,9 +472,18 @@ public class DownloadService extends Service {
                 throw new IOException("保存后文件大小不一致，已删除，请重试");
             }
             DownloadUtil.scanFile(this, out);
+            long ms = System.currentTimeMillis() - startMs;
+            float avg = ms > 0 ? out.length() * 1000f / ms : 0f;
+            DownloadHistory.complete(histId, out.getAbsolutePath(), out.length(), avg);
             return out;
         } catch (Throwable t) {
             try { tmp.delete(); } catch (Throwable ignored) {}
+            String histMsg = t.getMessage();
+            if (cancelRequested || "已取消".equals(histMsg)) {
+                DownloadHistory.cancel(histId);
+            } else {
+                DownloadHistory.fail(histId, DownloadUtil.friendlyNetError(t));
+            }
             if (cancelRequested) throw new IOException("已取消");
             if (t instanceof Exception) throw (Exception) t;
             String m = t.getMessage();

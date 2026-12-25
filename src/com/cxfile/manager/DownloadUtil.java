@@ -223,6 +223,7 @@ public class DownloadUtil {
             public void run() {
                 File out = null;
                 String err = null;
+                final long startMs = System.currentTimeMillis();
                 try {
                     final String shownName = safeName(displayName);
                     ui.post(new Runnable() {
@@ -250,20 +251,35 @@ public class DownloadUtil {
                         byte[] buf = new byte[64 * 1024];
                         int n;
                         long done = 0;
+                        final long[] spTime = {0};
+                        final long[] spDone = {0};
+                        final float[] ema = {0f};
                         while ((n = in.read(buf)) > 0) {
                             if (cancelled.get()) throw new IOException("已取消");
                             os.write(buf, 0, n);
                             done += n;
                             long now = System.currentTimeMillis();
+                            if (spTime[0] > 0 && now > spTime[0] && done >= spDone[0]) {
+                                double inst = (done - spDone[0]) * 1000.0 / (now - spTime[0]);
+                                if (inst >= 0 && inst < 200L * 1024 * 1024) {
+                                    ema[0] = ema[0] <= 0f ? (float) inst
+                                            : (float) (ema[0] * 0.7 + inst * 0.3);
+                                }
+                            }
+                            spTime[0] = now;
+                            spDone[0] = done;
                             if (lastPost[0] == 0 || now - lastPost[0] > 150) {
                                 lastPost[0] = now;
                                 final long fd = done;
+                                final String fs = DownloadHistory.fmtSpeed(ema[0]);
                                 ui.post(new Runnable() {
                                     @Override
                                     public void run() {
                                         if (!act.isFinishing()) {
                                             bar.setIndeterminate(false);
-                                            msg.setText("正在下载 " + shownName + "\n已下载 " + Ui.fmtSize(fd));
+                                            msg.setText("正在下载 " + shownName + "\n已下载 "
+                                                    + Ui.fmtSize(fd)
+                                                    + (fs.isEmpty() ? "" : ("    " + fs)));
                                         }
                                     }
                                 });
@@ -293,6 +309,18 @@ public class DownloadUtil {
                     if (cancelled.get() || "已取消".equals(m)) err = "已取消";
                     else err = friendlyNetError(t);
                     out = null;
+                }
+                long elapsedMs = System.currentTimeMillis() - startMs;
+                if (out != null) {
+                    long len = out.length();
+                    DownloadHistory.recordFinished(act, displayName, out.getAbsolutePath(), len,
+                            DownloadHistory.COMPLETED, null, startMs,
+                            elapsedMs > 0 ? len * 1000f / elapsedMs : 0f);
+                } else if (err != null) {
+                    boolean canceled = "已取消".equals(err);
+                    DownloadHistory.recordFinished(act, displayName, "", 0,
+                            canceled ? DownloadHistory.CANCELED : DownloadHistory.FAILED,
+                            canceled ? null : err, startMs, 0f);
                 }
                 final File fout = out;
                 final String ferr = err;

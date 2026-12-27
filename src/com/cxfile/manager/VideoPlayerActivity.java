@@ -17,7 +17,9 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
 import android.util.DisplayMetrics;
+import android.view.GestureDetector;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.Surface;
@@ -107,6 +109,35 @@ public class VideoPlayerActivity extends Activity implements TextureView.Surface
     private boolean edgeTracking = false;
     private float edgePx, swipePx;
 
+    // ===== 全屏手势：单击显隐控制条、长按 2x、左半屏亮度 / 右半屏音量上下滑动 =====
+    private View gestureLayer;
+    private TextView gestureHud;
+    private GestureDetector gestureDetector;
+    private AudioManager audioManager;
+    private boolean holdSpeedActive = false;
+    private boolean adjustActive = false;
+    private int adjustMode = 0; // 1=亮度 2=音量
+    private float brightnessStart = 0.5f;
+    private int volumeStart = 0;
+    private int volumeMax = 1;
+    private final Runnable hudHideTask = new Runnable() {
+        @Override
+        public void run() {
+            if (gestureHud != null) gestureHud.setVisibility(View.GONE);
+        }
+    };
+
+    // ===== seek 防抖：拖动松手后只 seek 一次，并给跳转缓冲反馈/超时兜底 =====
+    private boolean seekPending = false;
+    private final Runnable seekTimeout = new Runnable() {
+        @Override
+        public void run() {
+            seekPending = false;
+            if (loading != null) loading.setVisibility(View.GONE);
+            if (hint != null && prepared) hint.setVisibility(View.GONE);
+        }
+    };
+
     // ===== 同文件夹视频播放列表 =====
     private ArrayList<String> playlistUrls = new ArrayList<>();
     private ArrayList<String> playlistTitles = new ArrayList<>();
@@ -190,10 +221,33 @@ public class VideoPlayerActivity extends Activity implements TextureView.Surface
         texture = new TextureView(this);
         texture.setSurfaceTextureListener(this);
         stage.addView(texture, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER));
-        texture.setOnClickListener(new View.OnClickListener() {
+
+        // 全屏透明手势层：覆盖视频区与上下黑边，单击 / 长按 / 上下滑动统一在这里响应。
+        // 顶部标题栏、底部控制条是 root 中更上层的子 View，按钮与进度条事件不会被本层抢走。
+        gestureLayer = new View(this);
+        gestureLayer.setBackgroundColor(0x00000000);
+        gestureLayer.setClickable(true);
+        gestureLayer.setFocusable(false);
+        stage.addView(gestureLayer, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        audioManager = (AudioManager) getSystemService(AUDIO_SERVICE);
+        gestureDetector = new GestureDetector(this, new VideoGestureListener());
+        gestureLayer.setOnTouchListener(new View.OnTouchListener() {
             @Override
-            public void onClick(View v) {
-                toggleControls();
+            public boolean onTouch(View v, MotionEvent event) {
+                try {
+                    gestureDetector.onTouchEvent(event);
+                } catch (Throwable ignored) {
+                }
+                int action = event.getActionMasked();
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    if (holdSpeedActive) endHoldSpeed();
+                    if (adjustActive) {
+                        adjustActive = false;
+                        adjustMode = 0;
+                        scheduleHudHide();
+                    }
+                }
+                return true;
             }
         });
 
@@ -412,20 +466,31 @@ public class VideoPlayerActivity extends Activity implements TextureView.Surface
         brlp.topMargin = dp(2);
         bottomPanel.addView(btnRow, brlp);
         root.addView(bottomPanel, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
+
+        // 手势调节 HUD（亮度 / 音量 / 长按倍速）：居中、近不透明直角面板，不拦截触摸
+        gestureHud = new TextView(this);
+        gestureHud.setTextColor(0xFFFFFFFF);
+        gestureHud.setTextSize(15f);
+        gestureHud.setGravity(Gravity.CENTER);
+        gestureHud.setPadding(dp(24), dp(14), dp(24), dp(14));
+        gestureHud.setBackground(Ui.roundBg(0xEE14181D, 0x66FFFFFF, 2, this));
+        gestureHud.setVisibility(View.GONE);
+        gestureHud.setClickable(false);
+        root.addView(gestureHud, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+
         buildPlaylistOverlay();
         updateNavButtons();
 
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
+                // 拖动过程中只预览目标时间，不逐帧 seek：
+                // 高码率局域网视频频繁 seek 会堆积网络/解码请求，造成马赛克、灰屏与掉帧。
                 if (fromUser && prepared) {
                     int dur = getDurationMs();
                     if (dur > 0) {
                         int ms = (int) ((long) dur * progress / 1000);
                         tvCur.setText(fmt(ms));
-                        if (progress != 0 && progress != 1000) {
-                            seekToMs(ms);
-                        }
                     }
                 }
             }
@@ -434,11 +499,21 @@ public class VideoPlayerActivity extends Activity implements TextureView.Surface
             public void onStartTrackingTouch(SeekBar sb) {
                 draggingSeek = true;
                 ui.removeCallbacks(hideTask);
+                cancelSeekTimeout();
             }
 
             @Override
             public void onStopTrackingTouch(SeekBar sb) {
                 draggingSeek = false;
+                int progress = sb.getProgress();
+                int dur = getDurationMs();
+                if (prepared && dur > 0) {
+                    int ms = (int) ((long) dur * progress / 1000);
+                    if (progress <= 0) ms = 0;
+                    seekToMs(ms);
+                    showSeekBuffering();
+                    scheduleSeekTimeout();
+                }
                 showControls();
             }
         });
@@ -866,6 +941,13 @@ public class VideoPlayerActivity extends Activity implements TextureView.Surface
                     ui.removeCallbacks(hideTask);
                 }
             });
+            player.setOnSeekCompleteListener(new MediaPlayer.OnSeekCompleteListener() {
+                @Override
+                public void onSeekComplete(MediaPlayer m) {
+                    if (mp != player || engine != ENGINE_LOCAL) return;
+                    clearSeekUi();
+                }
+            });
             player.prepareAsync();
             // 某些机型系统解码器创建失败时不会走 OnError，而是只播音频、画面全黑；
             // 这里加一个兜底：播放开始后一段时间仍没有视频尺寸/画面，就判定系统解码失败并切换 VLC。
@@ -907,8 +989,9 @@ public class VideoPlayerActivity extends Activity implements TextureView.Surface
             ArrayList<String> opts = new ArrayList<>();
             opts.add("--no-video-title-show");
             opts.add("--no-snapshot-preview");
-            opts.add("--network-caching=1500");
-            opts.add("--file-caching=500");
+            opts.add("--network-caching=3000");
+            opts.add("--file-caching=1000");
+            opts.add("--live-caching=3000");
             final LibVLC lib = new LibVLC(getApplicationContext(), opts);
             vlcLib = lib;
             final org.videolan.libvlc.MediaPlayer vp = new org.videolan.libvlc.MediaPlayer(lib);
@@ -932,8 +1015,9 @@ public class VideoPlayerActivity extends Activity implements TextureView.Surface
             }
             // VLC 作为软件解码兜底：关闭 MediaCodec 硬解，走 LibVLC 内置 FFmpeg 解码器
             media.setHWDecoderEnabled(false, false);
-            media.addOption(":network-caching=1500");
-            media.addOption(":file-caching=500");
+            media.addOption(":network-caching=3000");
+            media.addOption(":file-caching=1000");
+            media.addOption(":live-caching=3000");
             vp.setMedia(media);
             media.release();
             pendingStart = true;
@@ -1077,6 +1161,7 @@ public class VideoPlayerActivity extends Activity implements TextureView.Surface
                         vlcPrepared = true;
                         vlcEnded = false;
                         pendingStart = false;
+                        clearSeekUi();
                         loading.setVisibility(View.GONE);
                         hint.setVisibility(View.GONE);
                         btnOther.setVisibility(View.GONE);
@@ -1093,6 +1178,7 @@ public class VideoPlayerActivity extends Activity implements TextureView.Surface
                         break;
                     case org.videolan.libvlc.MediaPlayer.Event.Buffering:
                         if (event.getBuffering() >= 100f) {
+                            clearSeekUi();
                             if (prepared) {
                                 loading.setVisibility(View.GONE);
                                 hint.setVisibility(View.GONE);
@@ -1194,6 +1280,152 @@ public class VideoPlayerActivity extends Activity implements TextureView.Surface
         }
     }
 
+    private void showSeekBuffering() {
+        seekPending = true;
+        if (loading != null) loading.setVisibility(View.VISIBLE);
+        if (hint != null) {
+            hint.setVisibility(View.VISIBLE);
+            hint.setText("正在跳转…");
+        }
+    }
+
+    private void cancelSeekTimeout() {
+        ui.removeCallbacks(seekTimeout);
+    }
+
+    private void scheduleSeekTimeout() {
+        ui.removeCallbacks(seekTimeout);
+        ui.postDelayed(seekTimeout, 2500);
+    }
+
+    /** seek 完成或缓冲结束时收起“跳转中”；仅处理 seek 触发的提示，避免关掉初始/普通缓冲 */
+    private void clearSeekUi() {
+        if (!seekPending) return;
+        seekPending = false;
+        cancelSeekTimeout();
+        if (loading != null) loading.setVisibility(View.GONE);
+        if (hint != null) hint.setVisibility(View.GONE);
+    }
+
+    // ==================== 手势：单击 / 长按倍速 / 亮度音量 ====================
+
+    private void showHud(String text) {
+        if (gestureHud == null) return;
+        gestureHud.setText(text);
+        gestureHud.setVisibility(View.VISIBLE);
+        ui.removeCallbacks(hudHideTask);
+    }
+
+    private void scheduleHudHide() {
+        ui.removeCallbacks(hudHideTask);
+        ui.postDelayed(hudHideTask, 650);
+    }
+
+    private void startHoldSpeed() {
+        if (holdSpeedActive || !prepared || !isPlayingNow()) return;
+        holdSpeedActive = true;
+        setEngineRate(2.0f);
+        showHud("2.0x 倍速播放中");
+        if (gestureLayer != null) {
+            try {
+                gestureLayer.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private void endHoldSpeed() {
+        if (!holdSpeedActive) return;
+        holdSpeedActive = false;
+        applySpeed();
+        showHud("恢复 " + SPEEDS[speedIdx] + "x");
+        scheduleHudHide();
+    }
+
+    private void beginVerticalAdjust(MotionEvent e1) {
+        adjustActive = true;
+        float w = root.getWidth();
+        // 左半屏：亮度；右半屏：音量（主流播放器习惯）
+        adjustMode = (e1.getX() < (w > 0 ? w : getResources().getDisplayMetrics().widthPixels) / 2f) ? 1 : 2;
+        try {
+            float b = getWindow().getAttributes().screenBrightness;
+            if (b < 0f) {
+                try {
+                    int sys = android.provider.Settings.System.getInt(
+                            getContentResolver(), android.provider.Settings.System.SCREEN_BRIGHTNESS);
+                    b = sys / 255f;
+                } catch (Throwable ignored) {
+                    b = 0.5f;
+                }
+            }
+            brightnessStart = Math.max(0.02f, Math.min(1f, b));
+        } catch (Throwable ignored) {
+            brightnessStart = 0.5f;
+        }
+        if (audioManager != null) {
+            volumeMax = Math.max(1, audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+            volumeStart = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
+        }
+    }
+
+    private void updateVerticalAdjust(MotionEvent e1, MotionEvent e2) {
+        float h = root.getHeight();
+        if (h <= 0) h = getResources().getDisplayMetrics().heightPixels;
+        // 手指上滑为正：亮度 / 音量增大
+        float upRatio = (e1.getY() - e2.getY()) / h;
+        if (adjustMode == 1) {
+            float b = Math.max(0.02f, Math.min(1f, brightnessStart + upRatio));
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.screenBrightness = b;
+            try {
+                getWindow().setAttributes(lp);
+            } catch (Throwable ignored) {
+            }
+            showHud("亮度 " + Math.round(b * 100) + "%");
+        } else if (adjustMode == 2 && audioManager != null) {
+            int v = Math.max(0, Math.min(volumeMax, Math.round(volumeStart + upRatio * volumeMax)));
+            try {
+                // 不弹系统音量条，使用应用内 HUD，避免和直角风格冲突
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, v, 0);
+            } catch (Throwable ignored) {
+            }
+            showHud("音量 " + Math.round(v * 100f / volumeMax) + "%");
+        }
+    }
+
+    private class VideoGestureListener extends GestureDetector.SimpleOnGestureListener {
+        @Override
+        public boolean onDown(MotionEvent e) {
+            return true;
+        }
+
+        @Override
+        public boolean onSingleTapUp(MotionEvent e) {
+            toggleControls();
+            return true;
+        }
+
+        @Override
+        public void onLongPress(MotionEvent e) {
+            startHoldSpeed();
+        }
+
+        @Override
+        public boolean onScroll(MotionEvent e1, MotionEvent e2, float distanceX, float distanceY) {
+            if (e1 == null || e2 == null) return false;
+            float totalDx = e2.getX() - e1.getX();
+            float totalDy = e2.getY() - e1.getY();
+            if (!adjustActive) {
+                if (Math.abs(totalDy) < dp(10)) return false;
+                // 水平方向不抢占：左右边缘横滑返回仍由 dispatchTouchEvent 处理
+                if (Math.abs(totalDy) <= Math.abs(totalDx)) return false;
+                beginVerticalAdjust(e1);
+            }
+            updateVerticalAdjust(e1, e2);
+            return true;
+        }
+    }
+
     private void togglePlay() {
         if (!prepared) return;
         if (engine == ENGINE_VLC && vlcPlayer != null) {
@@ -1248,22 +1480,31 @@ public class VideoPlayerActivity extends Activity implements TextureView.Surface
         float sp = SPEEDS[speedIdx];
         if (btnSpeed != null) btnSpeed.setText("倍速 " + sp + "x");
         if (!prepared) return;
+        if (!setEngineRate(sp)) {
+            Toast.makeText(this, "当前视频不支持倍速切换", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    /** 设置底层播放速率；长按倍速等高频调用处静默处理失败，不弹 Toast */
+    private boolean setEngineRate(float sp) {
         if (engine == ENGINE_VLC && vlcPlayer != null) {
             try {
                 vlcPlayer.setRate(sp);
+                return true;
             } catch (Throwable ignored) {
+                return false;
             }
-            return;
         }
-        if (mp == null) return;
+        if (mp == null) return false;
         try {
             boolean wasPlaying = mp.isPlaying();
             android.media.PlaybackParams pp = mp.getPlaybackParams();
             pp.setSpeed(sp);
             mp.setPlaybackParams(pp);
             if (!wasPlaying) mp.pause();
+            return true;
         } catch (Throwable t) {
-            Toast.makeText(this, "当前视频不支持倍速切换", Toast.LENGTH_SHORT).show();
+            return false;
         }
     }
 

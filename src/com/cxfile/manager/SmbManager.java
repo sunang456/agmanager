@@ -38,6 +38,34 @@ public class SmbManager {
 
     private static List<Server> servers;
     private static final Map<String, CIFSContext> CTX = new HashMap<>();
+    /** 每个服务器一把锁：同一服务器的目录列举串行执行，避免快速刷新时并发 SMB 请求堆积 */
+    private static final Map<String, java.util.concurrent.locks.ReentrantLock> LOCKS = new HashMap<>();
+
+    private static java.util.concurrent.locks.ReentrantLock lockFor(String id) {
+        synchronized (SmbManager.class) {
+            String k = id == null ? "" : id;
+            java.util.concurrent.locks.ReentrantLock l = LOCKS.get(k);
+            if (l == null) {
+                l = new java.util.concurrent.locks.ReentrantLock();
+                LOCKS.put(k, l);
+            }
+            return l;
+        }
+    }
+
+    /** 丢弃并关闭某个服务器的连接上下文（连接卡死 / 加载超时后调用，下次访问自动新建连接） */
+    public static synchronized void resetContext(String id) {
+        if (id == null) return;
+        CIFSContext old = CTX.remove(id);
+        if (old != null) {
+            try {
+                old.close();
+            } catch (Throwable ignored) {
+            }
+        }
+        // 换一把新锁：旧请求线程可能仍卡在旧连接里持有旧锁，不能让它挡住重置后的新请求
+        LOCKS.put(id, new java.util.concurrent.locks.ReentrantLock());
+    }
 
     public static synchronized void load(Context c) {
         if (servers != null) return;
@@ -123,7 +151,8 @@ public class SmbManager {
             p.setProperty("jcifs.smb.client.disableSMB1", "false");
             p.setProperty("jcifs.smb.client.connTimeout", "5000");
             p.setProperty("jcifs.smb.client.soTimeout", "20000");
-            p.setProperty("jcifs.smb.maxBuffers", "16");
+            p.setProperty("jcifs.smb.client.responseTimeout", "25000");
+            p.setProperty("jcifs.smb.maxBuffers", "32");
             p.setProperty("jcifs.smb.client.tcpNoDelay", "true");
             BaseContext base = new BaseContext(new PropertyConfiguration(p));
             CIFSContext ctx;
@@ -191,66 +220,102 @@ public class SmbManager {
     }
 
     public static List<FileItem> listShares(Server s) throws Exception {
-        List<FileItem> out = new ArrayList<>();
-        SmbFile root = new SmbFile("smb://" + s.host + "/", ctxFor(s));
-        SmbFile[] arr = root.listFiles();
-        if (arr != null) {
-            for (SmbFile f : arr) {
-                String raw = f.getName();
-                while (raw.endsWith("/")) raw = raw.substring(0, raw.length() - 1);
-                String name = decodeSeg(raw);
-                if (name.isEmpty()) continue;
-                // 过滤系统共享
-                String lower = name.toLowerCase();
-                if (lower.equals("ipc$") || lower.equals("print$") || lower.equals("admin$")) continue;
-                FileItem it = new FileItem();
-                it.name = name;
-                it.isDir = true;
-                it.isSmb = true;
-                it.isShareNode = true;
-                it.serverId = s.id;
-                it.share = name;
-                it.path = "/";
-                it.kind = FileItem.KIND_FOLDER;
-                out.add(it);
-            }
+        java.util.concurrent.locks.ReentrantLock lock = lockFor(s.id);
+        if (!lock.tryLock(12, java.util.concurrent.TimeUnit.SECONDS)) {
+            throw new java.io.IOException("SMB 服务器响应超时，请稍后重试");
         }
-        return out;
+        SmbFile root = null;
+        SmbFile[] arr = null;
+        try {
+            List<FileItem> out = new ArrayList<>();
+            root = new SmbFile("smb://" + s.host + "/", ctxFor(s));
+            arr = root.listFiles();
+            if (arr != null) {
+                for (SmbFile f : arr) {
+                    String raw = f.getName();
+                    while (raw.endsWith("/")) raw = raw.substring(0, raw.length() - 1);
+                    String name = decodeSeg(raw);
+                    if (name.isEmpty()) continue;
+                    // 过滤系统共享
+                    String lower = name.toLowerCase();
+                    if (lower.equals("ipc$") || lower.equals("print$") || lower.equals("admin$")) continue;
+                    FileItem it = new FileItem();
+                    it.name = name;
+                    it.isDir = true;
+                    it.isSmb = true;
+                    it.isShareNode = true;
+                    it.serverId = s.id;
+                    it.share = name;
+                    it.path = "/";
+                    it.kind = FileItem.KIND_FOLDER;
+                    out.add(it);
+                }
+            }
+            return out;
+        } finally {
+            if (arr != null) {
+                for (SmbFile f : arr) {
+                    try { f.close(); } catch (Throwable ignored) {}
+                }
+            }
+            if (root != null) {
+                try { root.close(); } catch (Throwable ignored) {}
+            }
+            lock.unlock();
+        }
     }
 
     public static List<FileItem> list(Server s, String share, String relPath) throws Exception {
-        List<FileItem> out = new ArrayList<>();
-        SmbFile dir = dir(s, share, relPath);
-        SmbFile[] arr = dir.listFiles();
-        String base = Location.norm(relPath);
-        if (arr != null) {
-            for (SmbFile f : arr) {
-                String raw = f.getName();
-                boolean isDir;
-                long size = 0, mtime = 0;
-                try {
-                    isDir = f.isDirectory();
-                    if (!isDir) size = f.length();
-                    mtime = f.lastModified();
-                } catch (Exception e) {
-                    continue;
-                }
-                String name = decodeSeg(raw);
-                while (name.endsWith("/")) name = name.substring(0, name.length() - 1);
-                if (name.isEmpty() || name.equals(".") || name.equals("..")) continue;
-                FileItem it = new FileItem();
-                it.name = name;
-                it.isDir = isDir;
-                it.isSmb = true;
-                it.serverId = s.id;
-                it.share = share;
-                it.path = base + name + (isDir ? "/" : "");
-                it.size = size;
-                it.mtime = mtime;
-                it.kind = isDir ? FileItem.KIND_FOLDER : FileItem.kindForName(name);
-                out.add(it);
-            }
+        java.util.concurrent.locks.ReentrantLock lock = lockFor(s.id);
+        if (!lock.tryLock(12, java.util.concurrent.TimeUnit.SECONDS)) {
+            throw new java.io.IOException("SMB 服务器响应超时，请稍后重试");
         }
-        return out;
+        SmbFile dir = null;
+        SmbFile[] arr = null;
+        try {
+            List<FileItem> out = new ArrayList<>();
+            dir = dir(s, share, relPath);
+            arr = dir.listFiles();
+            String base = Location.norm(relPath);
+            if (arr != null) {
+                for (SmbFile f : arr) {
+                    String raw = f.getName();
+                    boolean isDir;
+                    long size = 0, mtime = 0;
+                    try {
+                        isDir = f.isDirectory();
+                        if (!isDir) size = f.length();
+                        mtime = f.lastModified();
+                    } catch (Exception e) {
+                        continue;
+                    }
+                    String name = decodeSeg(raw);
+                    while (name.endsWith("/")) name = name.substring(0, name.length() - 1);
+                    if (name.isEmpty() || name.equals(".") || name.equals("..")) continue;
+                    FileItem it = new FileItem();
+                    it.name = name;
+                    it.isDir = isDir;
+                    it.isSmb = true;
+                    it.serverId = s.id;
+                    it.share = share;
+                    it.path = base + name + (isDir ? "/" : "");
+                    it.size = size;
+                    it.mtime = mtime;
+                    it.kind = isDir ? FileItem.KIND_FOLDER : FileItem.kindForName(name);
+                    out.add(it);
+                }
+            }
+            return out;
+        } finally {
+            if (arr != null) {
+                for (SmbFile f : arr) {
+                    try { f.close(); } catch (Throwable ignored) {}
+                }
+            }
+            if (dir != null) {
+                try { dir.close(); } catch (Throwable ignored) {}
+            }
+            lock.unlock();
+        }
     }
 }

@@ -75,6 +75,32 @@ public class Pane {
     public Location loc;
     private boolean gridMode = false;
     private int loadToken = 0;
+    /** 最近一次目录加载是否因超时结束（刷新按钮据此提示“刷新超时”） */
+    public boolean lastLoadTimedOut = false;
+
+    /** 回调包装：保证对上层（如刷新按钮）只回调一次，回调内异常不影响界面 */
+    private static final class Once implements Runnable {
+        private Runnable inner;
+        private boolean ran;
+
+        Once(Runnable r) {
+            inner = r;
+        }
+
+        @Override
+        public void run() {
+            if (ran) return;
+            ran = true;
+            Runnable r = inner;
+            inner = null;
+            if (r != null) {
+                try {
+                    r.run();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
     /** 待定位并高亮的条目 key（从搜索结果「长按定位」时设置，下一次加载完成后生效） */
     private String pendingRevealKey = null;
     /** 0名称↑ 1名称↓ 2大小↑ 3大小↓ 4时间↑ 5时间↓ 6类型↑ 7类型↓ */
@@ -1063,7 +1089,12 @@ public class Pane {
 
     /** 搜索结束：将结果直接放进当前窗格（九宫格/单列表/双列表一致），并刷新顶部搜索结果卡片 */
     public void applySearchResults(MainActivity.SearchSpec spec, List<FileItem> found, String err, Runnable onDone) {
-        if (!searchMode || activeSearch != spec) return;
+        if (!searchMode || activeSearch != spec) {
+            if (onDone != null) {
+                try { onDone.run(); } catch (Throwable ignored) {}
+            }
+            return;
+        }
         searchRunning = false;
         setLoading(false);
         List<FileItem> data = found == null ? new ArrayList<FileItem>() : found;
@@ -1244,27 +1275,51 @@ public class Pane {
     }
 
     public void load(final Runnable onDone, final boolean autoRefresh) {
+        final Runnable once = onDone == null ? null : new Once(onDone);
         if (searchMode) {
             if (!autoRefresh && activeSearch != null) {
                 setLoading(true);
-                act.runSearchForPane(this, activeSearch, onDone);
-            } else if (onDone != null) {
-                try { onDone.run(); } catch (Throwable ignored) {}
+                act.runSearchForPane(this, activeSearch, once);
+            } else if (once != null) {
+                once.run();
             }
             return;
         }
         if (inArchive()) {
-            reloadArchive(onDone);
+            reloadArchive(once);
             return;
         }
         final Location l = loc;
         final int token = ++loadToken;
+        lastLoadTimedOut = false;
         if (skipNextLoadSave) skipNextLoadSave = false;
         else if (!autoRefresh) saveScroll();
         final String scrollKey = currentScrollKey();
         header.setText(l.title());
         // 进入文件夹 / 网络目录时立即在路径旁转圈；后台静默刷新不显示，避免返回时闪一下
         if (!autoRefresh) setLoading(true);
+        // 超时兜底：SMB 等网络请求一旦卡死（连接异常、协议栈等待），加载圈和刷新按钮也不能永远转下去
+        final boolean netLoc = l.type != Location.LOCAL;
+        final Runnable timeoutRun = new Runnable() {
+            @Override
+            public void run() {
+                if (token != loadToken) return;
+                loadToken++; // 作废这次迟到的回调
+                lastLoadTimedOut = true;
+                setLoading(false);
+                if (netLoc && l.serverId != null) {
+                    // 释放可能已经卡死的 SMB 连接，下次刷新 / 重进用全新连接
+                    act.resetSmbContextLater(l.serverId);
+                }
+                if (adapter.getCount() == 0) {
+                    empty.setText("加载超时，请检查网络连接后重试");
+                    empty.setVisibility(View.VISIBLE);
+                }
+                act.showTopTip("加载超时，请检查网络后重试");
+                if (once != null) once.run();
+            }
+        };
+        act.ui.postDelayed(timeoutRun, netLoc ? 15000 : 10000);
         try {
             act.bg.execute(new Runnable() {
                 @Override
@@ -1292,8 +1347,15 @@ public class Pane {
                     act.ui.post(new Runnable() {
                         @Override
                         public void run() {
-                            if (act.isFinishing() || act.isDestroyed()) return;
-                            if (token != loadToken) return;
+                            act.ui.removeCallbacks(timeoutRun);
+                            if (act.isFinishing() || act.isDestroyed()) {
+                                if (once != null) once.run();
+                                return;
+                            }
+                            if (token != loadToken) {
+                                if (once != null) once.run();
+                                return;
+                            }
                             setLoading(false);
                             if (fres != null) sort(fres, sortMode);
                             stats = null;
@@ -1324,12 +1386,7 @@ public class Pane {
                             if (!unchanged) act.onSelectionChanged(Pane.this);
                             // 搜索结果的「定位」：不论目录列表是否变化，加载完成后都选中并滚到该条目
                             if (pendingRevealKey != null) applyPendingReveal();
-                            if (onDone != null) {
-                                try {
-                                    onDone.run();
-                                } catch (Throwable ignored) {
-                                }
-                            }
+                            if (once != null) once.run();
                         }
                     });
                     // 统计信息（递归统计大小/文件夹数/文件数/创建日期）在列表展示后台单独计算，不拖慢刷新反馈
@@ -1355,7 +1412,10 @@ public class Pane {
                 }
             });
         } catch (Throwable ignored) {
+            act.ui.removeCallbacks(timeoutRun);
+            lastLoadTimedOut = true;
             setLoading(false);
+            if (once != null) once.run();
         }
     }
 
@@ -1635,12 +1695,16 @@ public class Pane {
 
     /** 读取压缩包（自动区分本机 / 远端 SMB） */
     public void reloadArchive(Runnable onDone) {
+        final Runnable once = onDone == null ? null : new Once(onDone);
         if (archiveSmbRel != null) {
-            reloadArchiveSmb(onDone);
+            reloadArchiveSmb(once);
             return;
         }
         final File arc = archiveFile;
-        if (arc == null) return;
+        if (arc == null) {
+            if (once != null) once.run();
+            return;
+        }
         saveScroll();
         archiveLoading = true;
         header.setText(arc.getName() + (archiveDir.isEmpty() ? "" : " / " + stripSlash(archiveDir)));
@@ -1654,8 +1718,14 @@ public class Pane {
                     act.ui.post(new Runnable() {
                         @Override
                         public void run() {
-                            if (act.isFinishing() || act.isDestroyed()) return;
-                            if (archiveFile != arc) return;
+                            if (act.isFinishing() || act.isDestroyed()) {
+                                if (once != null) once.run();
+                                return;
+                            }
+                            if (archiveFile != arc) {
+                                if (once != null) once.run();
+                                return;
+                            }
                             setLoading(false);
                             archiveLoading = false;
                             if (err != null && ZipUtil.isPasswordError(err) && !archivePasswordAsked) {
@@ -1668,7 +1738,7 @@ public class Pane {
                                     @Override
                                     public void run() {
                                         archivePasswordAsked = false;
-                                        reloadArchive(onDone);
+                                        reloadArchive(once);
                                     }
                                 });
                                 return;
@@ -1678,12 +1748,7 @@ public class Pane {
                             archiveEntries = list;
                             rebuildArchiveRows();
                             restoreArchiveScrollAfterRows(currentScrollKey());
-                            if (onDone != null) {
-                                try {
-                                    onDone.run();
-                                } catch (Throwable ignored) {
-                                }
-                            }
+                            if (once != null) once.run();
                         }
                     });
                 }
@@ -1694,15 +1759,20 @@ public class Pane {
             archiveErr = "读取失败：" + t.getMessage();
             rebuildArchiveRows();
             restoreArchiveScrollAfterRows(currentScrollKey());
+            if (once != null) once.run();
         }
     }
 
     /** 读取远端 SMB zip 的中央目录（只拉目录，不下载整包） */
     private void reloadArchiveSmb(final Runnable onDone) {
+        final Runnable once = onDone == null ? null : new Once(onDone);
         final String sid = archiveSmbServerId;
         final String share = archiveSmbShare;
         final String rel = archiveSmbRel;
-        if (rel == null) return;
+        if (rel == null) {
+            if (once != null) once.run();
+            return;
+        }
         saveScroll();
         archiveLoading = true;
         header.setText(arcName() + (archiveDir.isEmpty() ? "" : " / " + stripSlash(archiveDir)));
@@ -1732,20 +1802,21 @@ public class Pane {
                     act.ui.post(new Runnable() {
                         @Override
                         public void run() {
-                            if (act.isFinishing() || act.isDestroyed()) return;
-                            if (archiveSmbRel == null || !rel.equals(archiveSmbRel) || archiveSmbServerId == null || !archiveSmbServerId.equals(sid)) return;
+                            if (act.isFinishing() || act.isDestroyed()) {
+                                if (once != null) once.run();
+                                return;
+                            }
+                            if (archiveSmbRel == null || !rel.equals(archiveSmbRel) || archiveSmbServerId == null || !archiveSmbServerId.equals(sid)) {
+                                if (once != null) once.run();
+                                return;
+                            }
                             setLoading(false);
                             archiveLoading = false;
                             archiveErr = ferr;
                             archiveEntries = flist;
                             rebuildArchiveRows();
                             restoreArchiveScrollAfterRows(currentScrollKey());
-                            if (onDone != null) {
-                                try {
-                                    onDone.run();
-                                } catch (Throwable ignored) {
-                                }
-                            }
+                            if (once != null) once.run();
                         }
                     });
                 }
@@ -1756,6 +1827,7 @@ public class Pane {
             archiveErr = "读取失败：" + t.getMessage();
             rebuildArchiveRows();
             restoreArchiveScrollAfterRows(currentScrollKey());
+            if (once != null) once.run();
         }
     }
 

@@ -277,6 +277,10 @@ public class MainActivity extends Activity implements Pane.Host {
     private boolean refreshing = false;
     private int refreshPending = 0;
     private long refreshStartAt = 0;
+    /** 刷新代次：每次刷新 +1，迟到的旧回调 / 旧超时任务据此作废 */
+    private int refreshGen = 0;
+    /** 刷新按钮的超时兜底任务：底层加载无论怎么异常，都不会让刷新按钮永久转圈 */
+    private Runnable refreshWatchdog = null;
 
     private List<FileItem> clipboard;
     private boolean clipCut;
@@ -3057,36 +3061,60 @@ public class MainActivity extends Activity implements Pane.Host {
     private void doRefreshWithFeedback() {
         if (refreshing || left == null || right == null) return;
         refreshing = true;
+        final int gen = ++refreshGen;
         refreshStartAt = android.os.SystemClock.uptimeMillis();
         refreshPending = 2;
         applyRefreshVisual(true);
+        cancelRefreshWatchdog();
+        refreshWatchdog = new Runnable() {
+            @Override
+            public void run() {
+                if (!refreshing || gen != refreshGen) return;
+                refreshing = false;
+                refreshPending = 0;
+                applyRefreshVisual(false);
+                showTopTip("刷新超时，请检查网络后重试");
+            }
+        };
+        // 超时兜底（17 秒）：即使某个窗格的加载回调丢失 / SMB 卡死，刷新的转圈也一定会停下
+        ui.postDelayed(refreshWatchdog, 17000);
         final Runnable one = new Runnable() {
             @Override
             public void run() {
-                if (!refreshing) return;
+                if (!refreshing || gen != refreshGen) return;
                 refreshPending--;
                 if (refreshPending > 0) return;
                 long elapsed = android.os.SystemClock.uptimeMillis() - refreshStartAt;
                 long remain = 450 - elapsed;
-                Runnable finish = new Runnable() {
+                final Runnable finish = new Runnable() {
                     @Override
                     public void run() {
-                        if (!refreshing) return;
+                        if (!refreshing || gen != refreshGen) return;
                         refreshing = false;
+                        cancelRefreshWatchdog();
                         applyRefreshVisual(false);
-                        showTopTip("刷新完成");
+                        boolean timedOut = (left != null && left.lastLoadTimedOut) || (right != null && right.lastLoadTimedOut);
+                        showTopTip(timedOut ? "刷新超时，请检查网络后重试" : "刷新完成");
                     }
                 };
                 if (remain > 0) ui.postDelayed(finish, remain);
                 else ui.post(finish);
             }
         };
-        left.load(one);
-        right.load(one);
+        // 某个窗格同步抛异常时也计为完成一次，绝不把 refreshPending 卡在 1
+        try { left.load(one); } catch (Throwable ignored) { one.run(); }
+        try { right.load(one); } catch (Throwable ignored) { one.run(); }
+    }
+
+    private void cancelRefreshWatchdog() {
+        if (refreshWatchdog != null) {
+            try { ui.removeCallbacks(refreshWatchdog); } catch (Throwable ignored) {}
+            refreshWatchdog = null;
+        }
     }
 
     /** 应用内顶部提示条（系统 Toast 在 Android 11+ 会忽略重力强制显示在底部，所以自绘一条在最上方弹出） */
-    private void showTopTip(String msg) {
+    void showTopTip(String msg) {
         try {
             final FrameLayout content = (FrameLayout) findViewById(android.R.id.content);
             if (content == null) return;
@@ -5374,6 +5402,7 @@ public class MainActivity extends Activity implements Pane.Host {
                 @Override
                 public String run(ZipUtil.Progress p) {
                     for (FileItem it : items) {
+                        if (taskCancelled) return "已取消";
                         String err = copyToLocal(it, destDir, p);
                         if (err != null) return err;
                         if (cut) {
@@ -5401,6 +5430,7 @@ public class MainActivity extends Activity implements Pane.Host {
                 @Override
                 public String run(ZipUtil.Progress p) {
                     for (FileItem it : items) {
+                        if (taskCancelled) return "已取消";
                         String err;
                         if (!it.isNet()) {
                             err = copyLocalToNet(new File(it.path), ds, dst.path, p);
@@ -5430,6 +5460,7 @@ public class MainActivity extends Activity implements Pane.Host {
                 @Override
                 public String run(ZipUtil.Progress p) {
                     for (FileItem it : items) {
+                        if (taskCancelled) return "已取消";
                         String err = copyToSmb(it, ds, dst.share, dst.path, p);
                         if (err != null) return err;
                         if (cut) {
@@ -8800,6 +8831,8 @@ public class MainActivity extends Activity implements Pane.Host {
         final ZipUtil.Progress prog = new ZipUtil.Progress() {
             @Override
             public void onProgress(final String message, final long done, final long total) {
+                // 协作式取消：传输循环每次回调进度时若已点取消，直接中断后台任务
+                if (taskCancelled) throw new java.util.concurrent.CancellationException("已取消");
                 long now = System.currentTimeMillis();
                 if (done >= 0 && lastSpeedTime[0] > 0 && now > lastSpeedTime[0] && done >= lastSpeedDone[0]) {
                     double inst = (done - lastSpeedDone[0]) * 1000.0 / (now - lastSpeedTime[0]);
@@ -8821,6 +8854,8 @@ public class MainActivity extends Activity implements Pane.Host {
                     @Override
                     public void run() {
                         if (isFinishing()) return;
+                        // 已点取消/关闭：不再用进度文本覆盖「正在取消…」，等后台线程退出后关闭弹窗
+                        if (taskCancelled) return;
                         if (message != null && !message.isEmpty()) msg.setText(message);
                         if (pct >= 0) {
                             bar.setIndeterminate(false);
@@ -8856,6 +8891,8 @@ public class MainActivity extends Activity implements Pane.Host {
                         if (taskCancelled || "已取消".equals(fres)) {
                             Ui.toast(MainActivity.this, "已取消");
                             refreshBottomBar();
+                            // 刷新窗格，让已复制完成的部分文件立即显示（未完成的半成品已在复制方法里删除）
+                            reloadPanes();
                             return;
                         }
                         if (fres != null) {
@@ -8887,6 +8924,20 @@ public class MainActivity extends Activity implements Pane.Host {
     private void reloadPanes() {
         if (left != null) left.load();
         if (right != null) right.load();
+    }
+
+    /** 后台重建某个 SMB 服务器的连接上下文（连接卡死或加载超时后调用，下次访问使用全新连接） */
+    public void resetSmbContextLater(final String serverId) {
+        if (serverId == null) return;
+        try {
+            bg.execute(new Runnable() {
+                @Override
+                public void run() {
+                    try { SmbManager.resetContext(serverId); } catch (Throwable ignored) {}
+                }
+            });
+        } catch (Throwable ignored) {
+        }
     }
 
     // ==================== 文件操作实现（后台线程调用） ====================
@@ -9266,6 +9317,7 @@ public class MainActivity extends Activity implements Pane.Host {
                 try {
                     List<FileItem> children = NetManager.list(s, it.path);
                     for (FileItem c : children) {
+                        if (taskCancelled) return "已取消";
                         String e = copyToLocal(c, out, p);
                         if (e != null) return e;
                     }
@@ -9291,6 +9343,7 @@ public class MainActivity extends Activity implements Pane.Host {
                 try {
                     List<FileItem> children = SmbManager.list(s, it.share, it.path);
                     for (FileItem c : children) {
+                        if (taskCancelled) return "已取消";
                         String e = copyToLocal(c, out, p);
                         if (e != null) return e;
                     }
@@ -9306,6 +9359,7 @@ public class MainActivity extends Activity implements Pane.Host {
                 byte[] buf = new byte[64 * 1024];
                 int r;
                 while ((r = in.read(buf)) > 0) {
+                    if (taskCancelled) throw new IOException("已取消");
                     os.write(buf, 0, r);
                     done += r;
                     if (p != null && System.currentTimeMillis() - last > 100) {
@@ -9313,9 +9367,11 @@ public class MainActivity extends Activity implements Pane.Host {
                         p.onProgress("正在复制 " + it.name + "  " + Ui.fmtSize(done), done, it.size);
                     }
                 }
+                if (taskCancelled) throw new IOException("已取消");
                 return null;
             } catch (Exception e) {
                 out.delete();
+                if (taskCancelled || "已取消".equals(e.getMessage())) return "已取消";
                 return "复制失败: " + it.name + " - " + e.getMessage();
             }
         } else {
@@ -9338,6 +9394,7 @@ public class MainActivity extends Activity implements Pane.Host {
             File[] cs = src.listFiles();
             if (cs != null) {
                 for (File c : cs) {
+                    if (taskCancelled) return "已取消";
                     String e = copyLocalToLocal(c, new File(dst, c.getName()), p);
                     if (e != null) return e;
                 }
@@ -9357,6 +9414,7 @@ public class MainActivity extends Activity implements Pane.Host {
             byte[] buf = new byte[64 * 1024];
             int r;
             while ((r = in.read(buf)) > 0) {
+                if (taskCancelled) throw new IOException("已取消");
                 os.write(buf, 0, r);
                 done += r;
                 if (p != null && System.currentTimeMillis() - last > 120) {
@@ -9364,9 +9422,14 @@ public class MainActivity extends Activity implements Pane.Host {
                     p.onProgress("正在复制 " + src.getName(), done, src.length());
                 }
             }
+            if (taskCancelled) throw new IOException("已取消");
             dst.setLastModified(src.lastModified());
             return null;
         } catch (Exception e) {
+            if (taskCancelled || "已取消".equals(e.getMessage())) {
+                try { dst.delete(); } catch (Throwable ignored) {}
+                return "已取消";
+            }
             return "复制失败: " + src.getName() + " - " + e.getMessage();
         }
     }
@@ -9391,6 +9454,7 @@ public class MainActivity extends Activity implements Pane.Host {
                     SmbFile d = SmbManager.dir(ds, dshare, targetRel);
                     if (!d.exists()) d.mkdirs();
                     for (FileItem c : SmbManager.list(ss, it.share, it.path)) {
+                        if (taskCancelled) return "已取消";
                         String e = copyToSmb(c, ds, dshare, targetRel, p);
                         if (e != null) return e;
                     }
@@ -9424,6 +9488,7 @@ public class MainActivity extends Activity implements Pane.Host {
                 File[] cs = src.listFiles();
                 if (cs != null) {
                     for (File c : cs) {
+                        if (taskCancelled) return "已取消";
                         String e = copyLocalToSmb(c, ds, dshare, targetRel, p);
                         if (e != null) return e;
                     }
@@ -9439,11 +9504,13 @@ public class MainActivity extends Activity implements Pane.Host {
     private String streamToSmb(InputStream in, SmbFile dst, String name, long total, ZipUtil.Progress p) {
         long last = 0, done = 0;
         OutputStream os = null;
+        boolean cancelled = false;
         try {
             os = dst.getOutputStream();
             byte[] buf = new byte[64 * 1024];
             int r;
             while ((r = in.read(buf)) > 0) {
+                if (taskCancelled) throw new IOException("已取消");
                 os.write(buf, 0, r);
                 done += r;
                 if (p != null && System.currentTimeMillis() - last > 100) {
@@ -9451,9 +9518,14 @@ public class MainActivity extends Activity implements Pane.Host {
                     p.onProgress("正在复制 " + name + "  " + Ui.fmtSize(done), done, total);
                 }
             }
+            if (taskCancelled) throw new IOException("已取消");
             os.flush();
             return null;
         } catch (Exception e) {
+            if (taskCancelled || "已取消".equals(e.getMessage()) || e instanceof java.util.concurrent.CancellationException) {
+                cancelled = true;
+                return "已取消";
+            }
             return "写入远程失败: " + name + " - " + e.getMessage();
         } finally {
             try {
@@ -9463,6 +9535,13 @@ public class MainActivity extends Activity implements Pane.Host {
             try {
                 if (os != null) os.close();
             } catch (Throwable ignored) {
+            }
+            // 取消时删除没复制完的目标文件，避免在 SMB 目录留下损坏的半成品
+            if (cancelled) {
+                try {
+                    dst.delete();
+                } catch (Throwable ignored) {
+                }
             }
         }
     }
@@ -10278,7 +10357,12 @@ public class MainActivity extends Activity implements Pane.Host {
 
     /** 后台执行搜索，完成后把结果塞进对应窗格（九宫格 / 单列表 / 双列表都直接用 PaneAdapter 显示） */
     public void runSearchForPane(final Pane pane, final SearchSpec spec, final Runnable onDone) {
-        if (pane == null || spec == null) return;
+        if (pane == null || spec == null) {
+            if (onDone != null) {
+                try { onDone.run(); } catch (Throwable ignored) {}
+            }
+            return;
+        }
         spec.prepareForRun();
         final Location root = copyLocation(spec.rootLoc);
         try {

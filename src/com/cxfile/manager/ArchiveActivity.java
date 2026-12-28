@@ -987,7 +987,7 @@ public class ArchiveActivity extends Activity {
             s = new String(data, "UTF-8");
             if (s.indexOf('\uFFFD') >= 0) {
                 try {
-                    s = new String(data, "GBK");
+                    s = new String(data, "GB18030");
                 } catch (Throwable ignored) {
                 }
             }

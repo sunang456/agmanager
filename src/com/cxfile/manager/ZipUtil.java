@@ -518,6 +518,19 @@ public class ZipUtil {
         }
     }
 
+    /** zip4j 读取文件名用的字符集：默认 UTF-8；文件名解码出现替换符（常见于 GBK/GB18030 中文名）时改用 GB18030，生僻字不再乱码或变成问号 */
+    private static Charset zip4jCharset(File archive) {
+        try (net.lingala.zip4j.ZipFile zf = new net.lingala.zip4j.ZipFile(archive)) {
+            zf.setCharset(StandardCharsets.UTF_8);
+            for (FileHeader h : zf.getFileHeaders()) {
+                String n = h == null ? null : h.getFileName();
+                if (n != null && n.indexOf('\uFFFD') >= 0) return Charset.forName("GB18030");
+            }
+        } catch (Throwable ignored) {
+        }
+        return StandardCharsets.UTF_8;
+    }
+
     private static boolean zip4jEncrypted(File archive) {
         if (archive == null || !archive.isFile()) return false;
         try (net.lingala.zip4j.ZipFile zf = new net.lingala.zip4j.ZipFile(archive)) {
@@ -529,7 +542,7 @@ public class ZipUtil {
 
     private static List<FileHeader> zip4jHeaders(File archive) throws IOException {
         try (net.lingala.zip4j.ZipFile zf = new net.lingala.zip4j.ZipFile(archive)) {
-            zf.setCharset(StandardCharsets.UTF_8);
+            zf.setCharset(zip4jCharset(archive));
             return zf.getFileHeaders();
         } catch (Throwable t) {
             String m = t.getMessage();
@@ -540,7 +553,7 @@ public class ZipUtil {
     private static boolean zip4jPasswordOk(File archive, List<FileHeader> headers, String password) {
         if (password == null || password.isEmpty()) return false;
         try (net.lingala.zip4j.ZipFile zf = new net.lingala.zip4j.ZipFile(archive, password.toCharArray())) {
-            zf.setCharset(StandardCharsets.UTF_8);
+            zf.setCharset(zip4jCharset(archive));
             FileHeader target = null;
             long best = Long.MAX_VALUE;
             for (FileHeader h : headers) {
@@ -610,7 +623,7 @@ public class ZipUtil {
         String pwd = resolveZipPassword(archive, headers, keyArchive, password);
         net.lingala.zip4j.ZipFile zf = new net.lingala.zip4j.ZipFile(archive, pwd.toCharArray());
         try {
-            zf.setCharset(StandardCharsets.UTF_8);
+            zf.setCharset(zip4jCharset(archive));
             long total = 0;
             for (FileHeader h : headers) {
                 if (h == null || h.isDirectory()) continue;
@@ -673,7 +686,7 @@ public class ZipUtil {
     private static String unzip(File archive, File destDir, Progress p, String password, File keyArchive) throws IOException {
         if (zip4jEncrypted(archive)) return unzipZip4j(archive, destDir, p, null, password, keyArchive);
         long total = Math.max(1, archive.length());
-        Charset fallback = Charset.forName("GBK");
+        Charset fallback = Charset.forName("GB18030");
         CountingInputStream cis = new CountingInputStream(new FileInputStream(archive));
         int count = 0;
         try (ZipInputStream zis = new ZipInputStream(cis, fallback)) {
@@ -930,7 +943,7 @@ public class ZipUtil {
                     .decode(ByteBuffer.wrap(raw)).toString().trim();
         } catch (Exception e) {
             try {
-                return new String(raw, Charset.forName("GBK")).trim();
+                return new String(raw, Charset.forName("GB18030")).trim();
             } catch (Throwable t) {
                 return new String(raw, StandardCharsets.UTF_8).trim();
             }
@@ -961,13 +974,14 @@ public class ZipUtil {
     /**
      * 创建压缩包。
      * format: zip / 7z / tar / tar.gz；password 为空表示不加密（ZIP 与 7Z 使用 AES-256 加密）；
-     * splitBytes > 0 时按该字节数切成 .001、.002… 分卷。返回 null 表示成功，否则为中文错误信息。
+     * splitParts &gt; 1 时按包数把压缩结果均分成 .001、.002… 分卷（每卷容量自动计算）。返回 null 表示成功，否则为中文错误信息。
      */
-    public static String compress(List<File> sources, File outArchive, String format, String password, long splitBytes, Progress p) {
+    public static String compress(List<File> sources, File outArchive, String format, String password, int splitParts, Progress p) {
         if (sources == null || sources.isEmpty()) return "没有要压缩的文件";
         String fmt = format == null ? "zip" : format.toLowerCase(Locale.ROOT);
         if ("tgz".equals(fmt)) fmt = "tar.gz";
         final String fFmt = fmt;
+        final int fParts = splitParts < 1 ? 1 : splitParts;
         String pwd = password == null ? "" : password;
         if (!pwd.isEmpty() && ("tar".equals(fmt) || "tar.gz".equals(fmt))) {
             return "TAR / TAR.GZ 不支持密码，请改用 ZIP 或 7Z";
@@ -994,8 +1008,8 @@ public class ZipUtil {
             } else {
                 return "不支持的压缩格式: " + format;
             }
-            if (splitBytes > 0) {
-                String err = splitArchive(singleTmp, outArchive, splitBytes, p);
+            if (fParts > 1) {
+                String err = splitArchive(singleTmp, outArchive, fParts, p);
                 singleTmp.delete();
                 if (err != null) return err;
                 if (outArchive.exists()) outArchive.delete();
@@ -1266,10 +1280,13 @@ public class ZipUtil {
         h[off + len - 1] = 0;
     }
 
-    private static String splitArchive(File single, File outBase, long splitBytes, Progress p) throws IOException {
+    private static String splitArchive(File single, File outBase, int parts, Progress p) throws IOException {
         long total = single.length();
         if (total <= 0) return "压缩结果为空";
-        int count = (int) Math.ceil((double) total / (double) splitBytes);
+        // 按包数均分：先算出每包字节数，余数逐包 +1 分给前几包，保证总大小不变
+        int count = (int) Math.max(1, Math.min((long) parts, total));
+        long perBase = total / count;
+        long remainder = total % count;
         File parent = outBase.getParentFile();
         String prefix = outBase.getName() + ".";
         List<File> created = new ArrayList<>();
@@ -1280,7 +1297,7 @@ public class ZipUtil {
             for (int i = 1; i <= count; i++) {
                 File part = new File(parent, outBase.getName() + String.format(Locale.ROOT, ".%03d", i));
                 created.add(part);
-                long left = Math.min(splitBytes, total - (long) (i - 1) * splitBytes);
+                long left = perBase + (i <= remainder ? 1 : 0);
                 try (OutputStream os = new BufferedOutputStream(new FileOutputStream(part))) {
                     while (left > 0) {
                         int want = (int) Math.min(buf.length, left);
@@ -1485,11 +1502,11 @@ public class ZipUtil {
                 zf = new ZipFile(archive, StandardCharsets.UTF_8);
                 if (hasBadName(zf)) {
                     zf.close();
-                    zf = new ZipFile(archive, Charset.forName("GBK"));
+                    zf = new ZipFile(archive, Charset.forName("GB18030"));
                 }
             } catch (IllegalArgumentException badUtf8) {
                 if (zf != null) try { zf.close(); } catch (Throwable ignored) {}
-                zf = new ZipFile(archive, Charset.forName("GBK"));
+                zf = new ZipFile(archive, Charset.forName("GB18030"));
             }
             Enumeration<? extends ZipEntry> en = zf.entries();
             while (en.hasMoreElements()) {
@@ -1514,7 +1531,7 @@ public class ZipUtil {
             zf = null;
             out.clear();
             // 分卷 ZIP 合并后的流不一定能被 ZipFile 随机访问，退化用流式方式列目录
-            try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(new FileInputStream(archive)), Charset.forName("GBK"))) {
+            try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(new FileInputStream(archive)), Charset.forName("GB18030"))) {
                 ZipEntry ze;
                 while ((ze = zis.getNextEntry()) != null) {
                     String n = normEntryName(ze.getName());
@@ -1655,7 +1672,7 @@ public class ZipUtil {
     private static String unzipSelected(File archive, File destDir, Set<String> selected, Progress p, String password, File keyArchive) throws IOException {
         if (zip4jEncrypted(archive)) return unzipZip4j(archive, destDir, p, selected, password, keyArchive);
         long total = Math.max(1, archive.length());
-        Charset fallback = Charset.forName("GBK");
+        Charset fallback = Charset.forName("GB18030");
         CountingInputStream cis = new CountingInputStream(new FileInputStream(archive));
         int count = 0;
         try (ZipInputStream zis = new ZipInputStream(cis, fallback)) {
@@ -1777,34 +1794,6 @@ public class ZipUtil {
         }
     }
 
-    /** 判断 7z 头部/文件数据是否包含 AES 加密编码器（06 F1 07 01） */
-    private static boolean sevenZLooksEncrypted(File archive) {
-        if (archive == null || !archive.isFile() || archive.length() < 32) return false;
-        try (RandomAccessFile raf = new RandomAccessFile(archive, "r")) {
-            byte[] head = new byte[32];
-            raf.readFully(head);
-            if (head[0] != 0x37 || head[1] != 0x7A || head[2] != (byte) 0xBC || head[3] != (byte) 0xAF || head[4] != 0x27 || head[5] != 0x1C) return false;
-            long nextOff = 0, nextSize = 0;
-            for (int i = 0; i < 8; i++) nextOff |= ((long) (head[12 + i] & 0xFF)) << (8 * i);
-            for (int i = 0; i < 8; i++) nextSize |= ((long) (head[20 + i] & 0xFF)) << (8 * i);
-            if (nextOff < 0 || nextSize <= 0 || nextSize > 32L * 1024 * 1024) return false;
-            long pos = 32L + nextOff;
-            if (pos + nextSize > raf.length()) return false;
-            raf.seek(pos);
-            int len = (int) nextSize;
-            byte[] hdr = new byte[len];
-            raf.readFully(hdr);
-            if (hdr.length > 0 && hdr[0] != 0x17 && hdr[0] != 0x01) {
-                // 有些 7z 会带额外头部标志，仍继续扫描；但完全不像头部则不做加密误判
-            }
-            for (int i = 0; i + 3 < hdr.length; i++) {
-                if (hdr[i] == 0x06 && (hdr[i + 1] & 0xFF) == 0xF1 && hdr[i + 2] == 0x07 && hdr[i + 3] == 0x01) return true;
-            }
-        } catch (Throwable ignored) {
-        }
-        return false;
-    }
-
     private static SevenZFile openSevenZAttempt(File archive, String pwd) throws IOException {
         SevenZFile sz = pwd == null
                 ? SevenZFile.builder().setFile(archive).get()
@@ -1820,17 +1809,21 @@ public class ZipUtil {
         }
     }
 
-    private static boolean sevenZContentPasswordOk(File archive, String pwd) {
+    /**
+     * 真正尝试读取首段文件数据：能解出字节才算密码可用。
+     * 很多 7z 只加密文件内容、文件头不加密（未给密码也能打开并列出文件名），
+     * 只看原始字节或只打开成功都会把这种加密包误判成未加密，导致正确密码被忽略。
+     */
+    private static boolean sevenZCanRead(File archive, String pwd) {
         try (SevenZFile check = openSevenZAttempt(archive, pwd)) {
             SevenZArchiveEntry e;
             while ((e = check.getNextEntry()) != null) {
                 if (e.isDirectory() || e.getSize() == 0) continue;
                 byte[] probe = new byte[4096];
                 int r = check.read(probe);
-                if (r < 0) continue;
-                return true;
+                return r > 0;
             }
-            return true;
+            return true; // 只有目录或空文件，无需解密
         } catch (Throwable t) {
             return false;
         }
@@ -1841,42 +1834,33 @@ public class ZipUtil {
         File key = keyArchive != null ? keyArchive : archive;
         List<String> candidates = candidatePasswords(key, explicit);
         IOException last = null;
-        boolean explicitFailed = false;
-        boolean encrypted = sevenZLooksEncrypted(archive);
-        // 先试无密码：未加密包直接返回；内容加密但文件头未加密的包也必须要求密码
+        // 先试无密码：只有真正能读出文件数据才视为未加密（头部未加密但内容加密的包必须继续要求密码）
         try {
-            SevenZFile sz = openSevenZAttempt(archive, null);
-            if (!encrypted) return sz;
-            try { sz.close(); } catch (Throwable ignored) {}
+            if (sevenZCanRead(archive, null)) {
+                return openSevenZAttempt(archive, null);
+            }
             last = new IOException("7Z_PASSWORD_REQUIRED: 该 7z 压缩包已加密，请输入解压密码");
         } catch (IOException e) {
             last = e;
         }
         for (String pwd : candidates) {
-            try {
-                if (encrypted && !sevenZContentPasswordOk(archive, pwd)) {
-                    last = new IOException("密码错误：密码无法打开该 7z 压缩包，请重新输入");
-                    if (explicit != null && explicit.equals(pwd)) explicitFailed = true;
-                    continue;
-                }
+            if (sevenZCanRead(archive, pwd)) {
                 SevenZFile sz = openSevenZAttempt(archive, pwd);
                 rememberPassword(key, pwd);
                 return sz;
-            } catch (IOException e) {
-                last = e;
-                if (explicit != null && explicit.equals(pwd)) explicitFailed = true;
             }
+            last = new IOException("密码错误：密码无法打开该 7z 压缩包，请重新输入", last);
         }
-        if ((explicit != null && !explicit.isEmpty() && explicitFailed) || !candidates.isEmpty()) {
+        if (explicit != null && !explicit.isEmpty()) {
+            throw new IOException("密码错误：密码无法打开该 7z 压缩包，请重新输入", last);
+        }
+        if (!candidates.isEmpty()) {
             throw new IOException("密码错误：密码无法打开该 7z 压缩包，请重新输入", last);
         }
         String msg = last == null ? "" : String.valueOf(last.getMessage()).toLowerCase(Locale.ROOT);
-        if (encrypted || msg.contains("password") || msg.contains("encrypt") || msg.contains("corrupt")) {
-            if (encrypted) {
-                throw new IOException("7Z_PASSWORD_REQUIRED: 该 7z 压缩包已加密，请输入解压密码", last);
-            }
-        }
-        throw last == null ? new IOException("7Z_PASSWORD_REQUIRED: 该 7z 压缩包已加密，请输入解压密码") : last;
+        boolean looksEncrypted = msg.contains("password") || msg.contains("encrypt") || msg.contains("密码") || msg.isEmpty();
+        if (!looksEncrypted && last != null) throw last;
+        throw new IOException("7Z_PASSWORD_REQUIRED: 该 7z 压缩包已加密，请输入解压密码", last);
     }
 
     private static String un7z(File archive, File destDir, Progress p, Set<String> filter, String password, File keyArchive) {
@@ -1978,11 +1962,11 @@ public class ZipUtil {
                     zf = new ZipFile(src, StandardCharsets.UTF_8);
                     if (hasBadName(zf)) {
                         zf.close();
-                        zf = new ZipFile(src, Charset.forName("GBK"));
+                        zf = new ZipFile(src, Charset.forName("GB18030"));
                     }
                 } catch (IllegalArgumentException badUtf8) {
                     if (zf != null) try { zf.close(); } catch (Throwable ignored) {}
-                    zf = new ZipFile(src, Charset.forName("GBK"));
+                    zf = new ZipFile(src, Charset.forName("GB18030"));
                 }
                 Enumeration<? extends ZipEntry> en = zf.entries();
                 while (en.hasMoreElements()) {
@@ -1999,7 +1983,7 @@ public class ZipUtil {
                 if (zf != null) try { zf.close(); } catch (Throwable ignored) {}
             }
             // 分卷 ZIP 流式兜底读取
-            try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(new FileInputStream(src)), Charset.forName("GBK"))) {
+            try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(new FileInputStream(src)), Charset.forName("GB18030"))) {
                 ZipEntry ze;
                 while ((ze = zis.getNextEntry()) != null) {
                     if (!ze.isDirectory() && stripSlash(normEntryName(ze.getName())).equals(target)) {

@@ -36,7 +36,7 @@ public class TextUtil {
         } catch (Throwable ignored) {
         }
         try {
-            return new String(data, Charset.forName("GBK"));
+            return new String(data, Charset.forName("GB18030"));
         } catch (Throwable t) {
             return new String(data, StandardCharsets.UTF_8);
         }

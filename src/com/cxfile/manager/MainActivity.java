@@ -6621,11 +6621,22 @@ public class MainActivity extends Activity implements Pane.Host {
         final File fDestDir = destDir;
         final String[] fmtNames = {"zip", "7z", "tar", "tar.gz"};
         final String[] fmtLabels = {".zip", ".7z", ".tar", ".tar.gz"};
-        final long MB = 1024L * 1024L;
-        final long[] splitBytes = {0L, 10L * MB, 50L * MB, 100L * MB, 500L * MB};
-        final String[] splitLabels = {"不分卷", "10 MB", "50 MB", "100 MB", "500 MB"};
+        final String[] splitLabels = {"不分卷", "2 包", "3 包", "4 包", "5 包"};
+        final int[] splitPreset = {1, 2, 3, 4, 5};
         final int[] fmtIdx = {0};
         final int[] splitIdx = {0};
+        // splitParts：1 = 不分卷；customParts：自定义包数（0 表示沿用上方预设）
+        final int[] splitParts = {1};
+        final int[] customParts = {0};
+        long totalSrcTmp = 0;
+        for (FileItem it : sel) {
+            try {
+                if (it.isDir) totalSrcTmp += ZipUtil.walkSize(new File(it.path));
+                else totalSrcTmp += Math.max(0, it.size);
+            } catch (Throwable ignored) {
+            }
+        }
+        final long srcTotal = totalSrcTmp;
 
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
@@ -6668,7 +6679,7 @@ public class MainActivity extends Activity implements Pane.Host {
 
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         slp.topMargin = Ui.dp(this, 10);
-        body.addView(makeDialogLabel("分卷大小"), slp);
+        body.addView(makeDialogLabel("分卷数量（包数，按总大小自动均分）"), slp);
         LinearLayout splitRow = new LinearLayout(this);
         splitRow.setOrientation(LinearLayout.HORIZONTAL);
         final TextView[] splitBtns = new TextView[splitLabels.length];
@@ -6695,6 +6706,9 @@ public class MainActivity extends Activity implements Pane.Host {
         srlp.topMargin = Ui.dp(this, 4);
         body.addView(splitRow, srlp);
 
+        final EditText customEt = addBatchEdit(body, "自定义包数（可选，2–99）", "留空用上方选择；不分卷填 1");
+        customEt.setInputType(InputType.TYPE_CLASS_NUMBER);
+
         final TextView preview = subNote("");
         LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         plp.topMargin = Ui.dp(this, 10);
@@ -6704,7 +6718,8 @@ public class MainActivity extends Activity implements Pane.Host {
             @Override
             public void run() {
                 for (int i = 0; i < fmtBtns.length; i++) styleCompressOption(fmtBtns[i], i == fmtIdx[0]);
-                for (int i = 0; i < splitBtns.length; i++) styleCompressOption(splitBtns[i], i == splitIdx[0]);
+                int effParts = customParts[0] > 0 ? customParts[0] : splitParts[0];
+                for (int i = 0; i < splitBtns.length; i++) styleCompressOption(splitBtns[i], customParts[0] == 0 && i == splitIdx[0]);
                 boolean canEncrypt = fmtIdx[0] == 0 || fmtIdx[0] == 1;
                 pwdEt.setEnabled(canEncrypt);
                 pwdEt.setAlpha(canEncrypt ? 1f : 0.45f);
@@ -6714,8 +6729,13 @@ public class MainActivity extends Activity implements Pane.Host {
                     preview.setText("将创建：请输入文件名");
                 } else {
                     String outName = base + fmtLabels[fmtIdx[0]];
-                    if (splitIdx[0] > 0) {
-                        preview.setText("将创建：" + outName + ".001 ～ …（分卷，每卷 " + splitLabels[splitIdx[0]] + "）");
+                    if (effParts > 1) {
+                        String est = "";
+                        if (srcTotal > 0) {
+                            long per = (srcTotal + effParts - 1) / effParts;
+                            est = "，按源大小估算每包约 " + Ui.fmtSize(per);
+                        }
+                        preview.setText("将创建：" + outName + ".001 ～ ." + String.format(Locale.ROOT, "%03d", effParts) + "（共 " + effParts + " 包，自动均分容量" + est + "）");
                     } else {
                         preview.setText("将创建：" + outName);
                     }
@@ -6736,6 +6756,21 @@ public class MainActivity extends Activity implements Pane.Host {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
             @Override public void afterTextChanged(Editable s) { refresh.run(); }
+        });
+        customEt.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                String t = s == null ? "" : s.toString().trim();
+                if (t.isEmpty()) {
+                    customParts[0] = 0;
+                } else {
+                    int v = 0;
+                    try { v = Integer.parseInt(t); } catch (Throwable ignored) {}
+                    customParts[0] = (v >= 1 && v <= 99) ? v : 0;
+                }
+                refresh.run();
+            }
         });
         for (final TextView btn : fmtBtns) {
             btn.setOnClickListener(new View.OnClickListener() {
@@ -6758,9 +6793,11 @@ public class MainActivity extends Activity implements Pane.Host {
                     for (int i = 0; i < splitBtns.length; i++) {
                         if (splitBtns[i] == v) {
                             splitIdx[0] = i;
+                            splitParts[0] = splitPreset[i];
                             break;
                         }
                     }
+                    if (customEt.getText() != null && customEt.getText().length() > 0) customEt.setText("");
                     refresh.run();
                 }
             });
@@ -6810,10 +6847,22 @@ public class MainActivity extends Activity implements Pane.Host {
                             Ui.toast(MainActivity.this, "已存在同名压缩包或分卷，请换一个名称");
                             return;
                         }
-                        final long fSplit = splitBytes[splitIdx[0]];
+                        final int fSplitParts;
+                        String customTxt = customEt.getText() == null ? "" : customEt.getText().toString().trim();
+                        if (!customTxt.isEmpty()) {
+                            int cpv = 0;
+                            try { cpv = Integer.parseInt(customTxt); } catch (Throwable ignored) {}
+                            if (cpv < 1 || cpv > 99) {
+                                Ui.toast(MainActivity.this, "分卷包数需为 2–99（不分卷请填 1 或留空）");
+                                return;
+                            }
+                            fSplitParts = cpv;
+                        } else {
+                            fSplitParts = splitParts[0];
+                        }
                         closeModalInput();
-                        final String doneMsg = fSplit > 0
-                                ? "已创建分卷压缩包: " + out.getAbsolutePath() + ".001 等"
+                        final String doneMsg = fSplitParts > 1
+                                ? "已创建分卷压缩包（共 " + fSplitParts + " 包）: " + out.getAbsolutePath() + ".001 等"
                                 : "已创建压缩包: " + out.getAbsolutePath();
                         runTask("正在压缩", true, doneMsg, new Task() {
                             @Override
@@ -6833,7 +6882,7 @@ public class MainActivity extends Activity implements Pane.Host {
                                     } else {
                                         for (FileItem it : sel) sources.add(new File(it.path));
                                     }
-                                    return ZipUtil.compress(sources, out, fmt, pwd, fSplit, p);
+                                    return ZipUtil.compress(sources, out, fmt, pwd, fSplitParts, p);
                                 } catch (Throwable t) {
                                     String m = t.getMessage();
                                     return "压缩失败: " + (m == null ? t.getClass().getSimpleName() : m);

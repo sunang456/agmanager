@@ -4,7 +4,7 @@
   <img src="assets/icon.png" alt="AG管理器应用图标" width="240" height="240">
 </p>
 
-> **v1.9.45** · 包名 `com.cxfile.manager` · minSdk 26 / targetSdk 34
+> **v1.9.46** · 包名 `com.cxfile.manager` · minSdk 26 / targetSdk 34
 >
 > 一款纯 Java、无 AndroidX 依赖的安卓文件管理器：默认九宫格开屏，支持单列表 / 双列表 / 九宫格，内置压缩包预览与解压、SMB / FTP / FTPS / WebDAV、Shizuku 受限目录访问、回收站、批量改名与属性查看。
 
@@ -65,7 +65,7 @@
 ```bash
 chmod +x build.sh
 ./build.sh
-# 产物：build/agmanager-v1.9.45.apk
+# 产物：build/agmanager-v1.9.46.apk
 ```
 
 构建流程：`aapt2 compile/link → javac → D8 (tools/r8-9.6.3.jar) → zip 打包 dex + LibVLC so → zipalign → apksigner`。
@@ -82,7 +82,7 @@ chmod +x build.sh
 
 ## 下载
 
-- GitHub Releases 提供打包好的 APK：[agmanager-v1.9.45.apk](https://github.com/sunang456/agmanager/releases/download/v1.9.45/agmanager-v1.9.45.apk)（[Release 页面](https://github.com/sunang456/agmanager/releases/tag/v1.9.45)）；全部版本见 [Releases 列表](https://github.com/sunang456/agmanager/releases)。
+- GitHub Releases 提供打包好的 APK：[agmanager-v1.9.46.apk](https://github.com/sunang456/agmanager/releases/download/v1.9.46/agmanager-v1.9.46.apk)（[Release 页面](https://github.com/sunang456/agmanager/releases/tag/v1.9.46)）；全部版本见 [Releases 列表](https://github.com/sunang456/agmanager/releases)。
 - 仓库只保存源码与离线依赖，不包含正式签名私钥。
 
 ## 第三方组件
@@ -108,6 +108,11 @@ chmod +x build.sh
 本项目的源码、界面设计、文案与文档由 AI 辅助生成，并经人工提出需求、测试与迭代。AI 生成内容可能包含漏洞、错误或与最新 Android 版本不兼容之处；在设备上执行删除、批量改名、解压覆盖等操作前，请先做好数据备份。本项目按「现状」提供，不附带任何明示或暗示的担保。
 
 ## 历史更新记录
+
+## v1.9.46（2026-12-28）
+- 修复加密 7z 输入正确密码仍提示密码错误的问题：部分 7z 只加密内容、文件头不加密，旧逻辑只看头部字节判断加密导致忽略输入的密码；现在改为实际尝试解密并读取首段数据来验证密码，支持「指定密码 → 本次缓存 → 密码本」依次尝试。
+- 分卷压缩改为选择「分卷数量（包数）」：提供不分卷 / 2 包 / 3 包 / 4 包 / 5 包选项与自定义包数（2–99），按压缩结果总大小自动均分成对应数量的分卷，并在对话框内预估每包大小。
+- 压缩包中文名兼容生僻字：ZIP 非 UTF-8 文件名回退字符集由 GBK 升级为 GB18030（同时覆盖普通 ZIP 与 AES 加密 ZIP），预览与解压时生僻字不再乱码或变成问号；压缩包内文本预览同步支持 GB18030。
 
 ## v1.9.45（2026-12-27）
 - 修复 SMB 局域网目录下快速点按底部「刷新」按钮可能一直卡在转圈的问题：

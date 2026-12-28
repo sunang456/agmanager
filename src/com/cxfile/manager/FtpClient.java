@@ -257,7 +257,7 @@ public class FtpClient implements Closeable {
         String txt = new String(bytes, StandardCharsets.UTF_8);
         if (txt.indexOf('\uFFFD') >= 0) {
             try {
-                String gbk = new String(bytes, Charset.forName("GBK"));
+                String gbk = new String(bytes, Charset.forName("GB18030"));
                 if (gbk.indexOf('\uFFFD') < 0) txt = gbk;
             } catch (Throwable ignored) {
             }
